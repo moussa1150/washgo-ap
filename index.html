@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base href="/washgo-ap/">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="WashGo Car Wash Platform">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="WashGo">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <title>WashGo</title>
+  <link rel="manifest" href="manifest.json">
+  <script>
+    (function() {
+      var l = (navigator.language || 'en').slice(0, 2);
+      var names = { ar: 'WashGo - مغسلة السيارات', tr: 'WashGo - Oto Yıkama', fr: 'WashGo - Lavage Auto', en: 'WashGo - Car Wash' };
+      document.title = names[l] || names['en'];
+      var meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+      if (meta) meta.setAttribute('content', document.title);
+    })();
+  </script>
+</head>
+<body>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
