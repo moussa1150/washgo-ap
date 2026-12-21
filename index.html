@@ -12,17 +12,51 @@
   <link rel="icon" type="image/png" href="favicon.png"/>
   <title>WashGo</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    #install-bar { display:none; position:fixed; bottom:16px; left:16px; right:16px; background:#0F2C59; color:#fff; padding:14px 18px; border-radius:14px; box-shadow:0 6px 20px rgba(0,0,0,0.35); z-index:99999; font-family:sans-serif; align-items:center; justify-content:space-between; gap:10px; }
+    #install-btn { background:#00A8E8; color:#fff; border:none; padding:10px 16px; border-radius:10px; font-weight:bold; font-size:14px; cursor:pointer; white-space:nowrap; }
+    #close-bar { background:transparent; color:#ccc; border:none; font-size:18px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div id="install-bar">
+    <span id="install-txt" style="font-size:14px; font-weight:bold;"></span>
+    <div style="display:flex; align-items:center; gap:6px;">
+      <button id="install-btn"></button>
+      <button id="close-bar" onclick="document.getElementById('install-bar').style.display='none'">✕</button>
+    </div>
+  </div>
   <script>
     (function() {
       var l = (navigator.language || 'en').slice(0, 2);
       var names = { ar: 'WashGo - مغسلة السيارات', tr: 'WashGo - Oto Yıkama', fr: 'WashGo - Lavage Auto', en: 'WashGo - Car Wash' };
+      var txt = { ar: '📲 ثبّت تطبيق WashGo على هاتفك لمتابعة سيارتك بلمسة واحدة!', tr: '📲 WashGo uygulamasını telefonunuza yükleyin!', fr: '📲 Installez l\'application WashGo sur votre téléphone !', en: '📲 Install WashGo app on your phone for 1-tap booking!' };
+      var btn = { ar: 'تثبيت الآن', tr: 'Yükle', fr: 'Installer', en: 'Install' };
       document.title = names[l] || names['en'];
-      var meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
-      if (meta) meta.setAttribute('content', document.title);
+      document.getElementById('install-txt').innerText = txt[l] || txt['en'];
+      document.getElementById('install-btn').innerText = btn[l] || btn['en'];
+
+      var isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+      var deferredPrompt;
+      window.addEventListener('beforeinstallprompt', function(e) {
+        e.preventDefault();
+        deferredPrompt = e;
+        if (!isStandalone) document.getElementById('install-bar').style.display = 'flex';
+      });
+      document.getElementById('install-btn').addEventListener('click', function() {
+        if (deferredPrompt) {
+          deferredPrompt.prompt();
+          deferredPrompt.userChoice.then(function() { document.getElementById('install-bar').style.display = 'none'; deferredPrompt = null; });
+        }
+      });
+      if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !isStandalone) {
+        var iosHint = { ar: 'اضغط على زر المشاركة ⬆️ ثم "إضافة إلى الشاشة الرئيسية"', tr: 'Paylaş ⬆️ simgesine ve "Ana Ekrana Ekle"ye dokunun', fr: 'Appuyez sur Partager ⬆️ puis "Sur l\'écran d\'accueil"', en: 'Tap Share ⬆️ then "Add to Home Screen"' };
+        document.getElementById('install-txt').innerText = iosHint[l] || iosHint['en'];
+        document.getElementById('install-btn').style.display = 'none';
+        document.getElementById('install-bar').style.display = 'flex';
+      }
     })();
   </script>
-</head>
-<body>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
