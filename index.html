@@ -4,6 +4,9 @@
   <base href="/washgo-ap/">
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
   <meta name="description" content="WashGo Car Wash Platform">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -28,6 +31,18 @@
   </div>
   <script>
     (function() {
+      // تحديث تلقائي صامت وإلغاء الكاش القديم لجميع الزبائن عند كل تحديث
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.getRegistrations().then(function(regs) {
+          for (var r of regs) { r.update(); }
+        });
+      }
+      if ('caches' in window) {
+        caches.keys().then(function(names) {
+          for (var n of names) { caches.delete(n); }
+        });
+      }
+
       var l = (navigator.language || 'en').slice(0, 2);
       var names = { ar: 'WashGo - مغسلة السيارات', tr: 'WashGo - Oto Yıkama', fr: 'WashGo - Lavage Auto', en: 'WashGo - Car Wash' };
       var txt = { ar: '📲 ثبّت تطبيق WashGo على هاتفك لمتابعة سيارتك بلمسة واحدة!', tr: '📲 WashGo uygulamasını telefonunuza yükleyin!', fr: '📲 Installez l\'application WashGo sur votre téléphone !', en: '📲 Install WashGo app on your phone for 1-tap booking!' };
