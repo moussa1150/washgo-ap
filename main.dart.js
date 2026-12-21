@@ -30480,7 +30480,7 @@ var $async$aON=A.u(function(a,b){if(a===1)return A.w(b,r)
 for(;;)switch(s){case 0:if($.a4==null)A.aRL()
 $.a4.toString
 s=2
-return A.m(A.ats("sb_publishable_4vsX5zXkwPmtIm0wxYkvVg_vdIRXomX","https://supabase.co"),$async$aON)
+return A.m(A.ats("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlxbnV5Ym9ycmx5b2RjbGh2dHdzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTM1NTY4ODksImV4cCI6MjEwOTEzMjg4OX0.fO1V0K__q9dqw0XEb6AMU4KF_s7pQWaXR-0PbYjN00M","https://supabase.co"),$async$aON)
 case 2:if($.a4==null)A.aRL()
 q=$.a4
 q.toString
