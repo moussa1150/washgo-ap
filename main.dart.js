@@ -30898,7 +30898,7 @@ q=a5
 s=1
 break}a5.d=!1
 p=$.aQn()
-p.b6(B.dV,"Initialize Supabase v2.18.5",null,null)
+p.b6(B.dV,"Initialize Supabase v2.18.6",null,null)
 o=new A.apF(new A.aS(new A.aa($.af,t.W),t.h))
 o.Cx()
 n=B.M3.aAA(o)
@@ -30932,7 +30932,7 @@ a2=A.cy($.aY9(),o,o)
 a2.M(0,b)
 b=new A.acX(new A.aGo(),i,a2,d,A.o(o,t.QK),a0,a,n.b,c,a1)
 b.y=!0
-a1.b6(B.dV,"Initialize GoTrueClient v2.27.3 with url: "+i+", autoRefreshToken: true, flowType: "+c.b+", tickDuration: "+B.lS.k(0)+", tickThreshold: 3",null,null)
+a1.b6(B.dV,"Initialize GoTrueClient v2.27.4 with url: "+i+", autoRefreshToken: true, flowType: "+c.b+", tickDuration: "+B.lS.k(0)+", tickThreshold: 3",null,null)
 a1.b6(B.bt,"Initialize with headers: "+a2.k(0),null,null)
 c=new A.acS(i,a2,d)
 c.gVS()
@@ -30992,7 +30992,7 @@ m.M(0,A.kR(f,o,o))
 o=A.b5p(j,B.L3,null,null,m,b,null,g,B.lS,null)
 e.ch!==$&&A.aG()
 e.ch=o
-l.b6(B.dV,"Initialize SupabaseClient v2.16.6 with no custom access token",null,null)
+l.b6(B.dV,"Initialize SupabaseClient v2.16.7 with no custom access token",null,null)
 e.aqB()
 a5.b=e
 a5.avh()
@@ -117322,7 +117322,7 @@ q.wp($.aPW())
 return q})
 s($,"bhw","b_y",()=>A.f2("supabase.auth"))
 s($,"bdx","aY9",()=>{var q=t.N
-return A.Z(["X-Client-Info",A.A8("gotrue-dart","2.27.3",null)],q,q)})
+return A.Z(["X-Client-Info",A.A8("gotrue-dart","2.27.4",null)],q,q)})
 s($,"bdj","aPN",()=>A.b0x("2024-01-01",A.aMK("2024-01-01T00:00:00.0Z")))
 s($,"bdm","aM_",()=>A.c3("^[\\w!#%&'*+\\-.^`|~]+$",!0,!1))
 s($,"bhB","aMc",()=>A.c3("\\r\\n|\\r|\\n",!0,!1))
@@ -117442,9 +117442,9 @@ return q})
 s($,"bdz","aYb",()=>{var q=t.N
 return A.Z(["X-Client-Info",A.A8("storage-dart","2.8.1",null)],q,q)})
 s($,"bdA","aY8",()=>{var q=t.z,p=t.N
-return A.kR(A.Z(["X-Client-Info",A.A8("supabase-dart","2.16.6",A.aTy(null,null,null))],q,q),p,p)})
+return A.kR(A.Z(["X-Client-Info",A.A8("supabase-dart","2.16.7",A.aTy(null,null,null))],q,q),p,p)})
 s($,"bdB","aY7",()=>{var q=t.z,p=t.N
-return A.kR(A.Z(["X-Client-Info",A.A8("supabase-flutter","2.18.5",A.aTy(null,null,null))],q,q),p,p)})
+return A.kR(A.Z(["X-Client-Info",A.A8("supabase-flutter","2.18.6",A.aTy(null,null,null))],q,q),p,p)})
 s($,"bhv","a5E",()=>A.P(A.P(A.o0(),"window"),"localStorage"))
 s($,"bhx","aQn",()=>A.f2("supabase.supabase_flutter"))
 s($,"bfH","eU",()=>new A.UV(B.pA,A.dh(null,t.H)))
