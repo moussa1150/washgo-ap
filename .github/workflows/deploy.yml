@@ -12,18 +12,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Unzip Project
-        run: |
-          unzip -q Hello-World.zip -d extracted
-          DIR=$(find extracted -name "pubspec.yaml" -exec dirname {} \; | head -n 1)
-          cp -r "$DIR"/* .
       - uses: subosito/flutter-action@v2
         with:
-          channel: 'stable'
+          flutter-version: '3.50.4'
+      - name: Resolve dependencies
+        working-directory: washgo-inspect
+        run: flutter pub get
       - name: Build Web
+        working-directory: washgo-inspect
         run: flutter build web --release --base-href "/washgo-ap/"
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./build/web
+          publish_dir: ./washgo-inspect/build/web

@@ -1,0 +1,39 @@
+-- NOT A MIGRATION. This file intentionally contains comments only.
+-- Do not execute it or treat the observed names below as a verified schema.
+--
+-- Relations referenced by application/Edge Function code:
+-- public.users
+-- public.car_washes
+-- public.vehicles
+-- public.orders
+-- public.services
+-- public.wash_offers
+-- public.complaints
+-- public.shop_expenses
+-- public.washgo_admins (introduced by an unverified proposal)
+-- Storage bucket referenced by application code: car_images
+--
+-- Some field names appear in client queries (for example phone, owner_id,
+-- car_wash_id, customer_id, vehicle_id, and staff_perms), but this repository
+-- does not define their types, constraints, foreign keys, or trust model.
+--
+-- Before writing CREATE POLICY statements, provide:
+-- 1. CREATE TABLE/ALTER TABLE definitions, primary/unique keys, and foreign
+--    keys for every relation above (or confirm which relations are unused).
+-- 2. Existing pg_policies/RLS enablement for those tables and all Storage
+--    buckets, plus bucket visibility and object-path conventions.
+-- 3. The trusted mapping from auth.uid() to a customer row, a wash owner,
+--    staff membership/permissions, and administrator role provisioning.
+-- 4. The intended SELECT/INSERT/UPDATE/DELETE actions for each role and any
+--    allowed public reads (such as public wash listings/images).
+--
+-- Required policy properties once the schema is known:
+-- - Customers can access only their own profile, vehicles, and orders.
+-- - Owners/staff are constrained to their authenticated wash membership;
+--   UI flags such as staff_perms are not an authorization boundary.
+-- - Administrator privileges come only from a server-controlled role source.
+-- - Storage reads/writes are scoped to validated object ownership; public
+--   access is explicit rather than assumed.
+--
+-- No policy SQL is emitted until the schema and identity relationships above
+-- are confirmed. Keep the final migration separate and test it on staging.

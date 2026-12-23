@@ -1,0 +1,452 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'lang.dart';
+import 'offline_sync_service.dart';
+import 'wa_helper.dart';
+
+class OwnerReportsTab extends StatefulWidget {
+  final String lang, washId;
+  const OwnerReportsTab({super.key, required this.lang, required this.washId});
+  @override
+  State<OwnerReportsTab> createState() => _OwnerReportsTabState();
+}
+
+class _OwnerReportsTabState extends State<OwnerReportsTab> {
+  final db = Supabase.instance.client;
+  String period = 'day';
+  String tr(String k) => L.t(widget.lang, k);
+
+  String _txt(String ar, String tr, String fr, String en) {
+    if (widget.lang == 'ar') return ar;
+    if (widget.lang == 'tr') return tr;
+    if (widget.lang == 'fr') return fr;
+    return en;
+  }
+
+  DateTime _startDate() {
+    final now = DateTime.now();
+    if (period == 'day') return DateTime(now.year, now.month, now.day);
+    if (period == 'week') return now.subtract(const Duration(days: 7));
+    if (period == 'month') return DateTime(now.year, now.month, 1);
+    return DateTime(now.year, 1, 1);
+  }
+
+  Future<Map<String, dynamic>> _loadFinance() async {
+    try {
+      final ords = await db
+          .from('orders')
+          .select('*, vehicles(plate_number, car_model)')
+          .eq('car_wash_id', widget.washId)
+          .eq('status', 'completed')
+          .order('created_at', ascending: false);
+      final exps = await db
+          .from('shop_expenses')
+          .select()
+          .eq('car_wash_id', widget.washId)
+          .order('created_at', ascending: false);
+      final orders = List<Map<String, dynamic>>.from(ords);
+      final expenses = List<Map<String, dynamic>>.from(exps);
+      await OfflineSyncService.cacheList(
+        'reports_${widget.washId}_orders',
+        orders,
+      );
+      await OfflineSyncService.cacheList(
+        'reports_${widget.washId}_expenses',
+        expenses,
+      );
+      return {'orders': orders, 'expenses': expenses};
+    } catch (error) {
+      if (!OfflineSyncService.isNetworkFailure(error) &&
+          !await OfflineSyncService.isOffline()) {
+        rethrow;
+      }
+      final orders = OfflineSyncService.readCachedList(
+        'reports_${widget.washId}_orders',
+      );
+      final expenses = OfflineSyncService.readCachedList(
+        'reports_${widget.washId}_expenses',
+      );
+      if (orders == null || expenses == null) rethrow;
+      return {'orders': orders, 'expenses': expenses};
+    }
+  }
+
+  Future<void> _shareReport({
+    required int count,
+    required double gross,
+    required double cash,
+    required double card,
+    required double expenses,
+    required double netCash,
+  }) async {
+    final title = _txt(
+      'تقرير WashGo',
+      'WashGo Raporu',
+      'Rapport WashGo',
+      'WashGo Report',
+    );
+    final message = [
+      title,
+      '${tr('washed_cnt')}: $count',
+      '${_txt('الإيرادات', 'Ciro', 'Recettes', 'Revenue')}: ${gross.toStringAsFixed(2)} TRY',
+      '${_txt('كاش', 'Nakit', 'Espèces', 'Cash')}: ${cash.toStringAsFixed(2)} TRY',
+      '${_txt('بطاقة', 'Kart', 'Carte', 'Card')}: ${card.toStringAsFixed(2)} TRY',
+      '${_txt('مصروف', 'Gider', 'Dépenses', 'Expenses')}: ${expenses.toStringAsFixed(2)} TRY',
+      '${_txt('الصافي النقدي', 'Net Nakit', 'Net espèces', 'Net cash')}: ${netCash.toStringAsFixed(2)} TRY',
+    ].join('\n');
+    await WaHelper.sendRawWhatsApp(text: message, context: context);
+  }
+
+  void _addExpenseDialog() {
+    final tCtrl = TextEditingController(), aCtrl = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (dCtx) => AlertDialog(
+        title: Text(
+          _txt(
+            'إضافة مصروف للمغسلة',
+            'Gider Ekle',
+            'Ajouter une dépense',
+            'Add Shop Expense',
+          ),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: tCtrl,
+              decoration: InputDecoration(
+                labelText: _txt(
+                  'البيان (شامبو، كهرباء...)',
+                  'Açıklama (Şampuan, Çay...)',
+                  'Description',
+                  'Description',
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: aCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(labelText: tr('price')),
+            ),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () async {
+              final amt = double.tryParse(aCtrl.text.trim()) ?? 0;
+              if (tCtrl.text.trim().isEmpty || amt <= 0) return;
+              await db.from('shop_expenses').insert({
+                'car_wash_id': widget.washId,
+                'title': tCtrl.text.trim(),
+                'amount': amt,
+              });
+              if (dCtx.mounted) Navigator.pop(dCtx);
+              if (mounted) setState(() {});
+            },
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final start = _startDate();
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _loadFinance(),
+      builder: (c, s) {
+        if (s.hasError) {
+          return Center(child: Text('Could not load reports: ${s.error}'));
+        }
+        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        final allOrds = s.data!['orders'] as List<Map<String, dynamic>>;
+        final allExps = s.data!['expenses'] as List<Map<String, dynamic>>;
+
+        final list = allOrds.where((o) {
+          final rawDate = (o['completed_at'] ?? o['created_at'] ?? '')
+              .toString();
+          final dt = DateTime.tryParse(rawDate)?.toLocal();
+          return dt != null && !dt.isBefore(start);
+        }).toList();
+
+        final expList = allExps.where((e) {
+          final dt = DateTime.tryParse((e['created_at'] ?? '').toString())
+              ?.toLocal();
+          return dt != null && !dt.isBefore(start);
+        }).toList();
+
+        double cashTotal = 0, cardTotal = 0, expTotal = 0;
+        for (final o in list) {
+          final p = double.tryParse((o['total_price'] ?? 0).toString()) ?? 0;
+          if ((o['payment_method'] ?? 'cash') == 'card') {
+            cardTotal += p;
+          } else {
+            cashTotal += p;
+          }
+        }
+        for (final e in expList) {
+          expTotal += double.tryParse((e['amount'] ?? 0).toString()) ?? 0;
+        }
+        final gross = cashTotal + cardTotal;
+        final netCash = cashTotal - expTotal;
+
+        return ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            SegmentedButton<String>(
+              segments: [
+                ButtonSegment(value: 'day', label: Text(tr('f_day'))),
+                ButtonSegment(value: 'week', label: Text(tr('f_week'))),
+                ButtonSegment(value: 'month', label: Text(tr('f_month'))),
+                ButtonSegment(value: 'year', label: Text(tr('f_year'))),
+              ],
+              selected: {period},
+              onSelectionChanged: (v) => setState(() => period = v.first),
+            ),
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth >= 500
+                    ? (constraints.maxWidth - 8) / 2
+                    : constraints.maxWidth;
+                return Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    SizedBox(
+                      width: width,
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F2C59),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              '${tr('washed_cnt')}: ${list.length}',
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${gross.toStringAsFixed(2)} TRY',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      width: width,
+                      child: Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade700,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Column(
+                          children: [
+                            Text(
+                              _txt(
+                                'صافي الكاش بالدرج',
+                                'Net Kasa (Nakit)',
+                                'Net Espèces',
+                                'Net Cash',
+                              ),
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${netCash.toStringAsFixed(2)} TRY',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 24,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Wrap(
+                alignment: WrapAlignment.spaceAround,
+                runSpacing: 8,
+                children: [
+                  Text(
+                    '💵 ${_txt('كاش', 'Nakit', 'Cash', 'Cash')}: ${cashTotal.toStringAsFixed(2)} TRY',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.green,
+                    ),
+                  ),
+                  Text(
+                    '💳 ${_txt('بطاقة', 'Kart', 'Carte', 'Card')}: ${cardTotal.toStringAsFixed(2)} TRY',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF0F2C59),
+                    ),
+                  ),
+                  Text(
+                    '📉 ${_txt('مصروف', 'Gider', 'Dépense', 'Expense')}: ${expTotal.toStringAsFixed(2)} TRY',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Colors.red,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  icon: const Icon(
+                    Icons.remove_circle_outline,
+                    color: Colors.red,
+                  ),
+                  onPressed: _addExpenseDialog,
+                  label: Text(
+                    _txt(
+                      'إضافة مصروف',
+                      'Gider Ekle',
+                      'Ajouter Dépense',
+                      'Add Expense',
+                    ),
+                    style: const TextStyle(
+                      color: Colors.red,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.share),
+                  onPressed: () => _shareReport(
+                    count: list.length,
+                    gross: gross,
+                    cash: cashTotal,
+                    card: cardTotal,
+                    expenses: expTotal,
+                    netCash: netCash,
+                  ),
+                  label: Text(
+                    _txt(
+                      'مشاركة التقرير',
+                      'Raporu paylaş',
+                      'Partager le rapport',
+                      'Share report',
+                    ),
+                  ),
+                ),
+                if (period == 'day' && list.isNotEmpty) ...[
+                  ElevatedButton.icon(
+                    icon: const Icon(Icons.point_of_sale),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.green,
+                    ),
+                    onPressed: () {
+                      showDialog(
+                        context: context,
+                        builder: (dCtx) => AlertDialog(
+                          title: Text(tr('close_day')),
+                          content: Text(
+                            '${tr('washed_cnt')}: ${list.length}\n💵 Nakit: ${cashTotal.toStringAsFixed(2)} TRY\n💳 Kart: ${cardTotal.toStringAsFixed(2)} TRY\n📉 Gider: ${expTotal.toStringAsFixed(2)} TRY\n✅ Net: ${netCash.toStringAsFixed(2)} TRY',
+                          ),
+                          actions: [
+                            ElevatedButton(
+                              onPressed: () => Navigator.pop(dCtx),
+                              child: const Text('OK'),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                    label: Text(tr('close_day')),
+                  ),
+                ],
+              ],
+            ),
+            if (expList.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              ...expList.map(
+                (e) => Card(
+                  color: Colors.red.shade50,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  child: ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.receipt_long, color: Colors.red),
+                    title: Text(
+                      '${e['title']}',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    trailing: Text(
+                      '-${e['amount']} TRY',
+                      style: const TextStyle(
+                        color: Colors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            const Divider(height: 20),
+            ...list.map((o) {
+              final v = o['vehicles'] ?? {};
+              final isCard = (o['payment_method'] ?? 'cash') == 'card';
+              return Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: ListTile(
+                  leading: Icon(
+                    isCard ? Icons.credit_card : Icons.payments,
+                    color: isCard ? const Color(0xFF0F2C59) : Colors.green,
+                  ),
+                  title: Text(
+                    '${v['plate_number'] ?? ''} • ${o['selected_service'] ?? ''}',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(v['car_model'] ?? ''),
+                  trailing: Text(
+                    '${o['total_price'] ?? 0} TRY',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: Color(0xFF0F2C59),
+                    ),
+                  ),
+                ),
+              );
+            }),
+          ],
+        );
+      },
+    );
+  }
+}

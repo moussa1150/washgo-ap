@@ -1,0 +1,925 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'lang.dart';
+import 'screens.dart';
+import 'wash_detail_view.dart';
+import 'wa_helper.dart';
+import 'offline_sync_service.dart';
+
+class CustomerView extends StatefulWidget {
+  final String lang;
+  const CustomerView({super.key, required this.lang});
+  @override
+  State<CustomerView> createState() => _CustomerViewState();
+}
+
+class _CustomerViewState extends State<CustomerView> {
+  final db = Supabase.instance.client;
+  final searchCtrl = TextEditingController();
+  double? userLat, userLng;
+  double lastPrice = 0;
+  int myPoints = 0;
+  bool loading = true;
+  String? lastWashId, lastWashName, lastSrvName, lastCarType, lastLoyaltyText;
+  String savedPhone = '', savedPlate = '', savedName = '', savedModel = '';
+  List<Map<String, dynamic>> allWashes = [];
+  String tr(String k) => L.t(widget.lang, k);
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFast();
+  }
+
+  Future<void> _custLogout() async {
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => RoleScreen(lang: widget.lang)),
+      (r) => false,
+    );
+  }
+
+  Future<void> _loadFast() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      savedPhone = prefs.getString('user_phone') ?? '';
+      savedPlate = prefs.getString('user_plate') ?? '';
+      savedName = prefs.getString('user_name') ?? '';
+      savedModel = prefs.getString('user_model') ?? '';
+      lastWashId = prefs.getString('last_wash_id');
+      lastWashName = prefs.getString('last_wash_name');
+      lastSrvName = prefs.getString('last_srv_name');
+      lastCarType = prefs.getString('last_car_type') ?? 'sedan';
+      lastPrice = prefs.getDouble('last_srv_price') ?? 0;
+
+      final res = await db
+          .from('car_washes')
+          .select(
+            'id, name, address, rating, rating_count, lat, lng, is_open, working_hours, logo_url, loyalty_offer, services_json, auto_accept_orders, is_busy',
+          )
+          .eq('subscription_status', 'active')
+          .eq('is_approved', true);
+      final washesList = List<Map<String, dynamic>>.from(res);
+      await OfflineSyncService.cacheList('car_washes', washesList);
+      lastLoyaltyText = null;
+      if (lastWashId != null) {
+        final lw = washesList
+            .where((w) => w['id'].toString() == lastWashId)
+            .toList();
+        if (lw.isNotEmpty) {
+          lastLoyaltyText = (lw.first['loyalty_offer'] ?? '').toString().trim();
+        }
+      }
+      if (mounted) {
+        setState(() {
+          allWashes = washesList;
+          loading = false;
+        });
+      }
+      _loadPoints();
+    } catch (e) {
+      final cachedWashes = OfflineSyncService.readCachedList('car_washes');
+      final offline =
+          OfflineSyncService.isNetworkFailure(e) ||
+          await OfflineSyncService.isOffline();
+      if (mounted) {
+        setState(() {
+          allWashes = offline ? cachedWashes ?? [] : [];
+          if (offline && lastWashId != null) {
+            for (final wash in allWashes) {
+              if (wash['id'].toString() == lastWashId) {
+                lastLoyaltyText = (wash['loyalty_offer'] ?? '').toString();
+                break;
+              }
+            }
+          }
+          loading = false;
+        });
+        if (!offline || cachedWashes == null || cachedWashes.isEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+          );
+        }
+      }
+    }
+    _loadLocation();
+  }
+
+  Future<void> _loadLocation() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return;
+      }
+      final position = await Geolocator.getCurrentPosition();
+      if (mounted) {
+        setState(() {
+          userLat = position.latitude;
+          userLng = position.longitude;
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadPoints() async {
+    if (savedPhone.isEmpty) return;
+    try {
+      final u = await db
+          .from('users')
+          .select('loyalty_points')
+          .eq('phone', savedPhone)
+          .maybeSingle();
+      if (u != null && mounted) {
+        setState(() => myPoints = (u['loyalty_points'] ?? 0) as int);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$e'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _openQuickBookModal() async {
+    if (lastWashId == null) return;
+    final nameCtrl = TextEditingController(text: savedName);
+    final phoneCtrl = TextEditingController(text: savedPhone);
+    final plateCtrl = TextEditingController(text: savedPlate);
+    final modelCtrl = TextEditingController(text: savedModel);
+    String selSrv = lastSrvName ?? '';
+    num selPrice = lastPrice;
+    String selType = lastCarType ?? 'sedan';
+    String? selTime;
+    bool sending = false;
+
+    Map<String, dynamic>? w;
+    try {
+      w = await db
+          .from('car_washes')
+          .select('services_json, auto_accept_orders')
+          .eq('id', lastWashId!)
+          .maybeSingle();
+    } catch (error) {
+      if (!OfflineSyncService.isNetworkFailure(error) &&
+          !await OfflineSyncService.isOffline()) {
+        rethrow;
+      }
+      for (final wash in allWashes) {
+        if (wash['id'].toString() == lastWashId) {
+          w = wash;
+          break;
+        }
+      }
+      if (w == null) rethrow;
+    }
+    final srvs = w?['services_json'] is List
+        ? List<Map<String, dynamic>>.from(w!['services_json'])
+        : <Map<String, dynamic>>[];
+    final auto = w?['auto_accept_orders'] == true;
+    if (!mounted) return;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (bCtx) => StatefulBuilder(
+        builder: (sCtx, setModalState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            18,
+            18,
+            18,
+            MediaQuery.of(sCtx).viewInsets.bottom + 18,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  '⚡ ${tr('quick_book')}: ${lastWashName ?? ''}',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF0F2C59),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameCtrl,
+                  decoration: InputDecoration(
+                    labelText: tr('cust_name'),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: phoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(
+                    labelText: tr('phone'),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: plateCtrl,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: InputDecoration(
+                          labelText: tr('plate'),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: modelCtrl,
+                        decoration: InputDecoration(
+                          labelText: tr('model'),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(value: 'sedan', label: Text(tr('sedan'))),
+                    ButtonSegment(value: 'suv', label: Text(tr('suv'))),
+                  ],
+                  selected: {selType},
+                  onSelectionChanged: (s) => setModalState(() {
+                    selType = s.first;
+                    final found = srvs
+                        .where((e) => e['name'] == selSrv)
+                        .toList();
+                    if (found.isNotEmpty) {
+                      selPrice =
+                          num.tryParse(
+                            ((selType == 'suv'
+                                        ? found.first['price_suv']
+                                        : found.first['price_sedan']) ??
+                                    0)
+                                .toString(),
+                          ) ??
+                          selPrice;
+                    }
+                  }),
+                ),
+                const SizedBox(height: 10),
+                if (srvs.isNotEmpty)
+                  DropdownButtonFormField<String>(
+                    initialValue: srvs.any((e) => e['name'] == selSrv)
+                        ? selSrv
+                        : null,
+                    decoration: InputDecoration(
+                      labelText: tr('srv_name'),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    items: srvs.map((s) {
+                      final p =
+                          num.tryParse(
+                            ((selType == 'suv'
+                                        ? s['price_suv']
+                                        : s['price_sedan']) ??
+                                    0)
+                                .toString(),
+                          ) ??
+                          0;
+                      return DropdownMenuItem<String>(
+                        value: s['name'].toString(),
+                        child: Text('${s['name']} ($p)'),
+                      );
+                    }).toList(),
+                    onChanged: (v) {
+                      if (v == null) return;
+                      final found = srvs.firstWhere(
+                        (e) => e['name'].toString() == v,
+                      );
+                      setModalState(() {
+                        selSrv = v;
+                        selPrice =
+                            num.tryParse(
+                              ((selType == 'suv'
+                                          ? found['price_suv']
+                                          : found['price_sedan']) ??
+                                      0)
+                                  .toString(),
+                            ) ??
+                            0;
+                      });
+                    },
+                  ),
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.access_time, color: Color(0xFF0F2C59)),
+                  label: Text(
+                    selTime ?? tr('pick_time'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF0F2C59),
+                    ),
+                  ),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: () async {
+                    final d = await showDatePicker(
+                      context: sCtx,
+                      initialDate: DateTime.now(),
+                      firstDate: DateTime.now(),
+                      lastDate: DateTime.now().add(const Duration(days: 30)),
+                    );
+                    if (d == null || !sCtx.mounted) {
+                      return;
+                    }
+                    final t = await showTimePicker(
+                      context: sCtx,
+                      initialTime: TimeOfDay.now(),
+                    );
+                    if (t != null) {
+                      setModalState(
+                        () => selTime =
+                            '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${t.format(sCtx)}',
+                      );
+                    }
+                  },
+                ),
+                const SizedBox(height: 14),
+                ElevatedButton(
+                  onPressed: sending
+                      ? null
+                      : () async {
+                          if (phoneCtrl.text.trim().isEmpty ||
+                              plateCtrl.text.trim().isEmpty) {
+                            return;
+                          }
+                          setModalState(() => sending = true);
+                          try {
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setString(
+                              'user_name',
+                              nameCtrl.text.trim(),
+                            );
+                            await prefs.setString(
+                              'user_phone',
+                              phoneCtrl.text.trim(),
+                            );
+                            await prefs.setString(
+                              'user_plate',
+                              plateCtrl.text.trim().toUpperCase(),
+                            );
+                            await prefs.setString(
+                              'user_model',
+                              modelCtrl.text.trim(),
+                            );
+                            await prefs.setString('last_srv_name', selSrv);
+                            await prefs.setString('last_car_type', selType);
+                            await prefs.setDouble(
+                              'last_srv_price',
+                              selPrice.toDouble(),
+                            );
+
+                            final result = await OfflineSyncService.saveOrder(
+                              customer: {
+                                'full_name': nameCtrl.text.trim().isEmpty
+                                    ? 'Customer'
+                                    : nameCtrl.text.trim(),
+                                'phone': phoneCtrl.text.trim(),
+                                'preferred_language': widget.lang,
+                                'has_app': true,
+                              },
+                              vehicle: {
+                                'plate_number': plateCtrl.text
+                                    .trim()
+                                    .toUpperCase(),
+                                'car_model': modelCtrl.text.trim(),
+                              },
+                              order: {
+                                'car_wash_id': lastWashId,
+                                'car_type': selType,
+                                'order_type': 'in_shop',
+                                'selected_service': selSrv,
+                                'scheduled_time': selTime,
+                                'status': auto ? 'confirmed' : 'pending',
+                                'total_price': selPrice,
+                                'total_cash_amount': selPrice,
+                              },
+                            );
+                            final synced = result.synced;
+                            if (bCtx.mounted) Navigator.pop(bCtx);
+                            if (mounted) {
+                              final message = synced
+                                  ? tr('booked')
+                                  : widget.lang == 'ar'
+                                  ? 'حُفظ الحجز محلياً وسيُزامن عند عودة الاتصال'
+                                  : widget.lang == 'tr'
+                                  ? 'Rezervasyon çevrimdışı kaydedildi; bağlantı kurulunca eşitlenecek.'
+                                  : widget.lang == 'fr'
+                                  ? 'Réservation enregistrée hors ligne ; synchronisation dès le retour du réseau.'
+                                  : 'Booking saved offline; it will sync when connected.';
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text(message),
+                                  backgroundColor: synced
+                                      ? Colors.green
+                                      : Colors.orange,
+                                ),
+                              );
+                              _loadFast();
+                            }
+                          } catch (e) {
+                            if (mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                  content: Text('$e'),
+                                  backgroundColor: Colors.red,
+                                ),
+                              );
+                            }
+                          }
+                          if (bCtx.mounted) {
+                            setModalState(() => sending = false);
+                          }
+                        },
+                  child: Text(
+                    '${tr('confirm_book')} ($selPrice)',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  double _d(double lat, double lng) {
+    final latitude = userLat, longitude = userLng;
+    if (latitude == null ||
+        longitude == null ||
+        !lat.isFinite ||
+        !lng.isFinite ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180) {
+      return double.infinity;
+    }
+    return Geolocator.distanceBetween(latitude, longitude, lat, lng) / 1000.0;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = searchCtrl.text.trim().toLowerCase();
+    final hasLocation = userLat != null && userLng != null;
+    var list = allWashes.where((w) {
+      if (q.isNotEmpty) {
+        return (w['name'] ?? '').toString().toLowerCase().contains(q);
+      }
+      if (!hasLocation) return true;
+      final latitude = w['lat'], longitude = w['lng'];
+      return latitude is num &&
+          longitude is num &&
+          _d(latitude.toDouble(), longitude.toDouble()) <= 25.0;
+    }).toList();
+    if (hasLocation) {
+      double distanceForWash(Map<String, dynamic> wash) {
+        final latitude = wash['lat'], longitude = wash['lng'];
+        if (latitude is! num || longitude is! num) return double.infinity;
+        return _d(latitude.toDouble(), longitude.toDouble());
+      }
+
+      list.sort((a, b) => distanceForWash(a).compareTo(distanceForWash(b)));
+    }
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(tr('nearby')),
+        actions: [
+          IconButton(icon: const Icon(Icons.logout), onPressed: _custLogout),
+        ],
+      ),
+      body: Column(
+        children: [
+          OfflineSyncBanner(lang: widget.lang),
+          if (savedPhone.isNotEmpty &&
+              lastLoyaltyText != null &&
+              lastLoyaltyText!.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFD9E6F2)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        '⭐ ${tr('loyalty_title')}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF0F2C59),
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF00A8E8),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '$myPoints / 5 ${tr('points_lbl')}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      lastLoyaltyText!,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Colors.blueGrey,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (lastWashId != null && savedPlate.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFE3F2FD), Color(0xFFF0F9FF)],
+                ),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: const Color(0xFFB3E5FC)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.bolt, color: Color(0xFF0F2C59), size: 24),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${tr('quick_book')}: $lastWashName',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F2C59),
+                          ),
+                        ),
+                        Text(
+                          '$savedPlate • ${lastSrvName ?? ''}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.blueGrey,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF0F2C59),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                    ),
+                    onPressed: _openQuickBookModal,
+                    child: Text(
+                      tr('book'),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 10,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
+              ),
+              child: TextField(
+                controller: searchCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  hintText: tr('search_wash'),
+                  prefixIcon: const Icon(
+                    Icons.search,
+                    color: Color(0xFF00A8E8),
+                  ),
+                  border: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(
+                    vertical: 15,
+                    horizontal: 16,
+                  ),
+                ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(14, 2, 14, 16),
+                    itemCount: list.length,
+                    itemBuilder: (ctx, i) {
+                      final w = list[i];
+                      final cnt = (w['rating_count'] ?? 0) as int;
+                      final isOpen = w['is_open'] != false;
+                      final rawLat = w['lat'], rawLng = w['lng'];
+                      final wLat =
+                          rawLat is num &&
+                              rawLat.isFinite &&
+                              rawLat >= -90 &&
+                              rawLat <= 90
+                          ? rawLat.toDouble()
+                          : null;
+                      final wLng =
+                          rawLng is num &&
+                              rawLng.isFinite &&
+                              rawLng >= -180 &&
+                              rawLng <= 180
+                          ? rawLng.toDouble()
+                          : null;
+                      final d = hasLocation && wLat != null && wLng != null
+                          ? _d(wLat, wLng).toStringAsFixed(1)
+                          : null;
+                      final hrs = (w['working_hours'] ?? '').toString();
+                      return InkWell(
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                WashDetailView(lang: widget.lang, wash: w),
+                          ),
+                        ).then((_) => _loadFast()),
+                        borderRadius: BorderRadius.circular(18),
+                        child: Container(
+                          margin: const EdgeInsets.only(bottom: 12),
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.04),
+                                blurRadius: 12,
+                                offset: const Offset(0, 4),
+                              ),
+                            ],
+                          ),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 58,
+                                height: 58,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: const Color(0xFFE6F4FA),
+                                  border: Border.all(
+                                    color: const Color(0xFF00A8E8)
+                                        .withValues(alpha: 0.3),
+                                    width: 1.5,
+                                  ),
+                                  image: w['logo_url'] != null
+                                      ? DecorationImage(
+                                          image: NetworkImage(w['logo_url']),
+                                          fit: BoxFit.cover,
+                                        )
+                                      : null,
+                                ),
+                                child: w['logo_url'] == null
+                                    ? const Icon(
+                                        Icons.local_car_wash,
+                                        color: Color(0xFF0F2C59),
+                                        size: 30,
+                                      )
+                                    : null,
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      w['name'] ?? '',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 16,
+                                        color: Color(0xFF0F2C59),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.star,
+                                          color: Colors.amber,
+                                          size: 16,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          cnt > 0
+                                              ? '${w['rating']} ($cnt)'
+                                              : tr('new_wash'),
+                                          style: const TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.black87,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        const Icon(
+                                          Icons.near_me,
+                                          color: Color(0xFF00A8E8),
+                                          size: 14,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        if (d != null)
+                                          Text(
+                                            '$d ${tr('km')}',
+                                            style: const TextStyle(
+                                              fontSize: 12.5,
+                                              color: Colors.blueGrey,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 5),
+                                    Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: isOpen
+                                                ? Colors.green.withValues(
+                                                    alpha: 0.12,
+                                                  )
+                                                : Colors.red.withValues(
+                                                    alpha: 0.12,
+                                                  ),
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            isOpen ? tr('open') : tr('closed'),
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.bold,
+                                              color: isOpen
+                                                  ? Colors.green.shade700
+                                                  : Colors.red.shade700,
+                                            ),
+                                          ),
+                                        ),
+                                        if (hrs.isNotEmpty) ...[
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              hrs,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                color: Colors.grey,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '📍 ${w['address'] ?? ''}',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.blueGrey,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              if (wLat != null && wLng != null)
+                                Column(
+                                  children: [
+                                    InkWell(
+                                      onTap: () => launchUrl(
+                                        WaHelper.mapsUri(wLat, wLng),
+                                        mode: LaunchMode.externalApplication,
+                                      ),
+                                      borderRadius: BorderRadius.circular(30),
+                                      child: Container(
+                                        padding: const EdgeInsets.all(11),
+                                        decoration: const BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: Color(0xFF00A8E8),
+                                        ),
+                                        child: const Icon(
+                                          Icons.map_outlined,
+                                          color: Colors.white,
+                                          size: 22,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      tr('map_btn'),
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFF00A8E8),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
