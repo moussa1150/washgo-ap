@@ -3,6 +3,7 @@ import {
   hashPin,
   isE164Phone,
   jsonResponse,
+  normalizePhone,
   readJson,
   serviceClient,
 } from "../_shared/http.ts";
@@ -46,7 +47,7 @@ Deno.serve(async (request) => {
   if (
     authError ||
     !authenticatedUser ||
-    authenticatedUser.phone !== phone ||
+    normalizePhone(authenticatedUser.phone) !== phone ||
     !authenticatedUser.phone_confirmed_at
   ) {
     return jsonResponse(403, { error: "Phone verification required." });

@@ -489,6 +489,8 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen> {
           );
         }
       } else {
+        final session = Map<String, dynamic>.from(result['session'] as Map);
+        await db.auth.setSession(session['refresh_token'] as String);
         await _syncAndEnter(Map<String, dynamic>.from(result['user'] as Map));
       }
     } catch (e) {
@@ -573,6 +575,16 @@ class _CustomerAuthScreenState extends State<CustomerAuthScreen> {
           },
         );
         final registered = Map<String, dynamic>.from(response.data as Map);
+        final loginResponse = await db.functions.invoke(
+          'authenticate-pin',
+          body: {'role': 'customer', 'phone': full, 'pin': pin},
+        );
+        final login = Map<String, dynamic>.from(loginResponse.data as Map);
+        if (login['ok'] != true) {
+          throw StateError('Could not establish the customer session.');
+        }
+        final session = Map<String, dynamic>.from(login['session'] as Map);
+        await db.auth.setSession(session['refresh_token'] as String);
         await _syncAndEnter(
           Map<String, dynamic>.from(registered['user'] as Map),
         );
@@ -770,6 +782,8 @@ class _OwnerAuthScreenState extends State<OwnerAuthScreen> {
           );
         }
       } else if (result['ok'] == true) {
+        final session = Map<String, dynamic>.from(result['session'] as Map);
+        await db.auth.setSession(session['refresh_token'] as String);
         await _saveAndEnter(
           result['washId'].toString(),
           result['isStaff'] == true,

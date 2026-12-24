@@ -5,6 +5,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'lang.dart';
 import 'session_helper.dart';
 import 'screens.dart';
+import 'storage_helper.dart';
 
 class OwnerSettingsTab extends StatefulWidget {
   final String lang, washId;
@@ -170,12 +171,16 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
           .maybeSingle();
       if (res == null) throw StateError('Car wash was not found.');
       final raw = res['services_json'], pRaw = res['staff_perms'];
+      String? signedLogo;
+      try {
+        signedLogo = await WashgoStorage.signedUrl(db, res['logo_url']);
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         isBusy = res['is_busy'] == true;
         autoAccept = res['auto_accept_orders'] == true;
         isOpen = res['is_open'] != false;
-        logoUrl = res['logo_url']?.toString();
+        logoUrl = signedLogo;
         loyaltyCtrl.text = (res['loyalty_offer'] ?? '').toString();
         hoursCtrl.text = (res['working_hours'] ?? '').toString();
         services = raw is List
@@ -253,10 +258,10 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
             await img.readAsBytes(),
             fileOptions: FileOptions(contentType: contentType),
           );
-      final url = db.storage.from('car_images').getPublicUrl(fn);
+      final url = await WashgoStorage.signedUrl(db, fn);
       await db
           .from('car_washes')
-          .update({'logo_url': url})
+          .update({'logo_url': fn})
           .eq('id', widget.washId);
       if (mounted) {
         setState(() => logoUrl = url);

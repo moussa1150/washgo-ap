@@ -1,12 +1,83 @@
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.121.0";
 import {
   corsHeaders,
   hashPin,
   isE164Phone,
   jsonResponse,
   readJson,
+  sha256,
   serviceClient,
   verifyPinHash,
 } from "../_shared/http.ts";
+
+async function createPinSession(
+  supabase: ReturnType<typeof serviceClient>,
+  identity: {
+    role: "customer" | "owner" | "staff";
+    phone: string;
+    customerId?: string;
+    washId?: string;
+    permissions?: Record<string, unknown>;
+  },
+) {
+  const url = Deno.env.get("SUPABASE_URL");
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
+  if (!url || !anonKey) throw new Error("Supabase client configuration is missing.");
+
+  const identityKey = [identity.role, identity.phone, identity.washId ?? ""]
+    .join(":");
+  const email = `${await sha256(identityKey)}@identity.washgo.invalid`;
+  const password = Array.from(crypto.getRandomValues(new Uint8Array(32)))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  const { data: existing, error: lookupError } = await supabase
+    .from("washgo_auth_identities")
+    .select("auth_user_id")
+    .eq("identity_key", identityKey)
+    .maybeSingle();
+  if (lookupError) throw lookupError;
+
+  let authUserId = existing?.auth_user_id as string | undefined;
+  if (authUserId) {
+    const { error } = await supabase.auth.admin.updateUserById(authUserId, {
+      email,
+      email_confirm: true,
+      password,
+    });
+    if (error) throw error;
+  } else {
+    const { data, error } = await supabase.auth.admin.createUser({
+      email,
+      email_confirm: true,
+      password,
+    });
+    if (error || !data.user) throw error ?? new Error("Could not create PIN identity.");
+    authUserId = data.user.id;
+
+    const { error: insertError } = await supabase
+      .from("washgo_auth_identities")
+      .insert({
+        auth_user_id: authUserId,
+        identity_key: identityKey,
+        role: identity.role,
+        phone: identity.phone,
+        customer_id: identity.customerId ?? null,
+        car_wash_id: identity.washId ?? null,
+        permissions: identity.permissions ?? {},
+      });
+    if (insertError) {
+      await supabase.auth.admin.deleteUser(authUserId);
+      throw insertError;
+    }
+  }
+
+  const client = createClient(url, anonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (error || !data.session) throw error ?? new Error("Could not issue PIN session.");
+  return data.session;
+}
 
 Deno.serve(async (request) => {
   if (request.method === "OPTIONS") {
@@ -114,13 +185,26 @@ Deno.serve(async (request) => {
       phone: user.phone,
       full_name: user.full_name,
     };
-    return jsonResponse(200, { ok: true, user: safeUser });
+    try {
+      const session = await createPinSession(supabase, {
+        role: "customer",
+        phone,
+        customerId: user.id,
+      });
+      return jsonResponse(200, { ok: true, user: safeUser, session });
+    } catch (sessionError) {
+      console.error(
+        "Could not issue customer PIN session.",
+        sessionError instanceof Error ? sessionError.message : "Unknown error.",
+      );
+      return jsonResponse(500, { error: "Could not authenticate." });
+    }
   }
 
   const { data: washes, error } = await supabase
     .from("car_washes")
     .select(
-      "id, owner_phone, owner_pin, staff_pin, owner_pin_hash, staff_pin_hash, is_approved, subscription_status",
+      "id, owner_phone, owner_pin, staff_pin, owner_pin_hash, staff_pin_hash, staff_perms, is_approved, subscription_status",
     )
     .or(`owner_phone.eq.${phone},owner_phone.eq.${phone.replace("+", "")}`)
     .limit(2);
@@ -180,9 +264,29 @@ Deno.serve(async (request) => {
     return jsonResponse(200, { ok: false, reason: "inactive" });
   }
 
+  let session;
+  try {
+    const staffPerms = wash.staff_perms && typeof wash.staff_perms === "object"
+      ? wash.staff_perms as Record<string, unknown>
+      : {};
+    session = await createPinSession(supabase, {
+      role: isStaff ? "staff" : "owner",
+      phone,
+      washId: wash.id,
+      permissions: isStaff ? staffPerms : {},
+    });
+  } catch (sessionError) {
+    console.error(
+      "Could not issue wash PIN session.",
+      sessionError instanceof Error ? sessionError.message : "Unknown error.",
+    );
+    return jsonResponse(500, { error: "Could not authenticate." });
+  }
+
   return jsonResponse(200, {
     ok: true,
     washId: wash.id,
     isStaff,
+    session,
   });
 });

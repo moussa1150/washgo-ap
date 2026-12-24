@@ -132,3 +132,9 @@ function constantTimeEqual(left: string, right: string) {
 export function isE164Phone(value: unknown): value is string {
   return typeof value === "string" && /^\+[1-9]\d{7,14}$/.test(value);
 }
+
+export function normalizePhone(value: unknown) {
+  if (typeof value !== "string") return null;
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+}

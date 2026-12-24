@@ -10,6 +10,7 @@ import 'wash_detail_view.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
 import 'session_helper.dart';
+import 'storage_helper.dart';
 
 class CustomerView extends StatefulWidget {
   final String lang;
@@ -82,6 +83,14 @@ class _CustomerViewState extends State<CustomerView> {
           .eq('subscription_status', 'active')
           .eq('is_approved', true);
       final washesList = List<Map<String, dynamic>>.from(res);
+      for (final wash in washesList) {
+        if (wash['logo_url'] == null) continue;
+        try {
+          wash['logo_url'] = await WashgoStorage.signedUrl(db, wash['logo_url']);
+        } catch (_) {
+          wash['logo_url'] = null;
+        }
+      }
       await OfflineSyncService.cacheList('car_washes', washesList);
       lastLoyaltyText = null;
       if (lastWashId != null) {

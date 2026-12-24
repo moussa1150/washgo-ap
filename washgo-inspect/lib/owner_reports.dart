@@ -56,6 +56,13 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
           .select()
           .eq('car_wash_id', widget.washId)
           .order('created_at', ascending: false);
+        final closeDate = _dateKey(DateTime.now());
+        final closing = await db
+          .from('daily_closings')
+          .select('id, close_date, cars_count, total_amount, orders_snapshot, created_at')
+          .eq('car_wash_id', widget.washId)
+          .eq('close_date', closeDate)
+          .maybeSingle();
       final orders = List<Map<String, dynamic>>.from(ords);
       final expenses = List<Map<String, dynamic>>.from(exps);
       await OfflineSyncService.cacheList(
@@ -66,7 +73,11 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
         'reports_${widget.washId}_expenses',
         expenses,
       );
-      return {'orders': orders, 'expenses': expenses};
+      await OfflineSyncService.cacheList(
+        'reports_${widget.washId}_closing',
+        closing == null ? [] : [Map<String, dynamic>.from(closing)],
+      );
+      return {'orders': orders, 'expenses': expenses, 'closing': closing};
     } catch (error) {
       if (!OfflineSyncService.isNetworkFailure(error) &&
           !await OfflineSyncService.isOffline()) {
@@ -78,9 +89,113 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
       final expenses = OfflineSyncService.readCachedList(
         'reports_${widget.washId}_expenses',
       );
+      final closings = OfflineSyncService.readCachedList(
+        'reports_${widget.washId}_closing',
+      );
       if (orders == null || expenses == null) rethrow;
-      return {'orders': orders, 'expenses': expenses};
+      return {
+        'orders': orders,
+        'expenses': expenses,
+        'closing': closings == null || closings.isEmpty ? null : closings.first,
+      };
     }
+  }
+
+  String _dateKey(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  Future<void> _closeDayDialog({
+    required DateTime dayStart,
+    required int count,
+    required double cash,
+    required double card,
+    required double expenses,
+    required double netCash,
+  }) async {
+    final dayEnd = DateTime(dayStart.year, dayStart.month, dayStart.day + 1);
+    var saving = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(tr('close_day')),
+          content: Text(
+            '${tr('washed_cnt')}: $count\n'
+            '💵 Nakit: ${cash.toStringAsFixed(2)} TRY\n'
+            '💳 Kart: ${card.toStringAsFixed(2)} TRY\n'
+            '📉 Gider: ${expenses.toStringAsFixed(2)} TRY\n'
+            '✅ Net: ${netCash.toStringAsFixed(2)} TRY',
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(dialogContext),
+              child: Text(_txt('إلغاء', 'İptal', 'Annuler', 'Cancel')),
+            ),
+            ElevatedButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      setDialogState(() => saving = true);
+                      try {
+                        final raw = await db.rpc(
+                          'close_wash_day',
+                          params: {
+                            'p_wash_id': widget.washId,
+                            'p_close_date': _dateKey(dayStart),
+                            'p_start': dayStart.toUtc().toIso8601String(),
+                            'p_end': dayEnd.toUtc().toIso8601String(),
+                          },
+                        );
+                        final result = Map<String, dynamic>.from(raw as Map);
+                        if (!mounted || !dialogContext.mounted) return;
+                        Navigator.pop(dialogContext);
+                        final alreadyClosed = result['already_closed'] == true;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              alreadyClosed
+                                  ? _txt(
+                                      'تم إغلاق هذا اليوم مسبقاً',
+                                      'Bugün zaten kapatıldı',
+                                      'Cette journée est déjà clôturée',
+                                      'This day was already closed',
+                                    )
+                                  : _txt(
+                                      'تم حفظ إغلاق اليوم',
+                                      'Gün sonu kaydedildi',
+                                      'Clôture enregistrée',
+                                      'Daily closing saved',
+                                    ),
+                            ),
+                          ),
+                        );
+                        if (mounted) _reloadFinance();
+                      } catch (error) {
+                        if (dialogContext.mounted) {
+                          setDialogState(() => saving = false);
+                        }
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('$error'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
+                    },
+              child: saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(_txt('تأكيد الإغلاق', 'Günü kapat', 'Clôturer', 'Close day')),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _shareReport({
@@ -212,6 +327,7 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
         final allOrds = s.data!['orders'] as List<Map<String, dynamic>>;
         final allExps = s.data!['expenses'] as List<Map<String, dynamic>>;
+        final closing = s.data!['closing'] as Map<String, dynamic>?;
 
         final list = allOrds.where((o) {
           final rawDate = (o['completed_at'] ?? o['created_at'] ?? '')
@@ -378,6 +494,22 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
               ),
             ),
             const SizedBox(height: 10),
+            if (closing != null)
+              ListTile(
+                dense: true,
+                leading: const Icon(Icons.lock_clock, color: Colors.green),
+                title: Text(
+                  _txt(
+                    'تم إغلاق هذا اليوم',
+                    'Gün sonu kapatıldı',
+                    'Journée clôturée',
+                    'Day closed',
+                  ),
+                ),
+                subtitle: Text(
+                  '${closing['cars_count']} ${tr('washed_cnt')} · ${closing['total_amount']} TRY',
+                ),
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -420,29 +552,20 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                     ),
                   ),
                 ),
-                if (period == 'day' && list.isNotEmpty) ...[
+                if (period == 'day' && closing == null) ...[
                   ElevatedButton.icon(
                     icon: const Icon(Icons.point_of_sale),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Colors.green,
                     ),
-                    onPressed: () {
-                      showDialog(
-                        context: context,
-                        builder: (dCtx) => AlertDialog(
-                          title: Text(tr('close_day')),
-                          content: Text(
-                            '${tr('washed_cnt')}: ${list.length}\n💵 Nakit: ${cashTotal.toStringAsFixed(2)} TRY\n💳 Kart: ${cardTotal.toStringAsFixed(2)} TRY\n📉 Gider: ${expTotal.toStringAsFixed(2)} TRY\n✅ Net: ${netCash.toStringAsFixed(2)} TRY',
-                          ),
-                          actions: [
-                            ElevatedButton(
-                              onPressed: () => Navigator.pop(dCtx),
-                              child: const Text('OK'),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                    onPressed: () => _closeDayDialog(
+                      dayStart: start,
+                      count: list.length,
+                      cash: cashTotal,
+                      card: cardTotal,
+                      expenses: expTotal,
+                      netCash: netCash,
+                    ),
                     label: Text(tr('close_day')),
                   ),
                 ],

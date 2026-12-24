@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'lang.dart';
+import 'storage_helper.dart';
 
 class WashTrackTab extends StatefulWidget {
   final String lang, washId, savedPhone, savedPlate;
@@ -24,6 +25,20 @@ class _WashTrackTabState extends State<WashTrackTab> {
   final db = Supabase.instance.client;
   final searchCtrl = TextEditingController();
   String tr(String k) => L.t(widget.lang, k);
+
+  Widget _photo(Object? storedValue) => FutureBuilder<String?>(
+    future: WashgoStorage.signedUrl(db, storedValue),
+    builder: (context, snapshot) {
+      final url = snapshot.data;
+      if (url == null) {
+        return const SizedBox(
+          height: 110,
+          child: Center(child: Icon(Icons.image_not_supported_outlined)),
+        );
+      }
+      return Image.network(url, height: 110, fit: BoxFit.cover);
+    },
+  );
 
   @override
   void initState() {
@@ -316,11 +331,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                                 ClipRRect(
                                                   borderRadius:
                                                       BorderRadius.circular(10),
-                                                  child: Image.network(
-                                                    o['photo_before_url'],
-                                                    height: 110,
-                                                    fit: BoxFit.cover,
-                                                  ),
+                                                  child: _photo(o['photo_before_url']),
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(
@@ -343,11 +354,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                                 ClipRRect(
                                                   borderRadius:
                                                       BorderRadius.circular(10),
-                                                  child: Image.network(
-                                                    o['photo_after_url'],
-                                                    height: 110,
-                                                    fit: BoxFit.cover,
-                                                  ),
+                                                  child: _photo(o['photo_after_url']),
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(

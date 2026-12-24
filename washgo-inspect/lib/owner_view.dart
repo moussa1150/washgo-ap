@@ -145,7 +145,7 @@ class _OwnerViewState extends State<OwnerView> {
     try {
       final res = await db
           .from('vehicles')
-          .select('*, users(*)')
+          .select('*, users(id, full_name, phone, loyalty_points, preferred_language, has_app)')
           .eq('plate_number', v.trim().toUpperCase())
           .maybeSingle();
       if (revision != _lookupRevision) return;
@@ -220,6 +220,7 @@ class _OwnerViewState extends State<OwnerView> {
                   : nCtrl.text.trim(),
               'preferred_language': widget.lang,
               'has_app': false,
+              'registered_by_wash_id': widget.washId,
             }
           : null;
       final result = await OfflineSyncService.saveOrder(
@@ -228,6 +229,7 @@ class _OwnerViewState extends State<OwnerView> {
           'plate_number': pCtrl.text.trim().toUpperCase(),
           'owner_id': uid,
           'car_model': mCtrl.text.trim(),
+          'registered_by_wash_id': widget.washId,
           if (noteTxt.isNotEmpty) 'permanent_notes': noteTxt,
         },
         order: {
@@ -439,9 +441,9 @@ class _OwnerViewState extends State<OwnerView> {
               contentType: 'image/jpeg',
             ),
           );
-      await db
+        await db
           .from('orders')
-          .update({col: db.storage.from('car_images').getPublicUrl(fn)})
+          .update({col: fn})
           .eq('id', orderId);
       if (mounted) {
         setState(() {});
