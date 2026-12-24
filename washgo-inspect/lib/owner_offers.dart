@@ -13,7 +13,9 @@ class OwnerOffersTab extends StatefulWidget {
 
 class _OwnerOffersTabState extends State<OwnerOffersTab> {
   final db = Supabase.instance.client;
-  final titleCtrl = TextEditingController(), bodyCtrl = TextEditingController();
+  final titleCtrl = TextEditingController(),
+      bodyCtrl = TextEditingController(),
+      searchCtrl = TextEditingController();
   bool sending = false, loadingCustomers = true;
   String? customerLoadError;
   List<Map<String, dynamic>> customers = [];
@@ -36,6 +38,7 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
   void dispose() {
     titleCtrl.dispose();
     bodyCtrl.dispose();
+    searchCtrl.dispose();
     super.dispose();
   }
 
@@ -47,13 +50,24 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
     try {
       final rows = await db
           .from('orders')
-          .select('users!orders_customer_id_fkey(id, full_name, phone)')
+          .select(
+            'users!orders_customer_id_fkey(id, full_name, phone), vehicles(plate_number)',
+          )
           .eq('car_wash_id', widget.washId);
       final map = <String, Map<String, dynamic>>{};
       for (final row in rows) {
         final user = row['users'];
         if (user is Map && user['id'] != null) {
-          map[user['id'].toString()] = Map<String, dynamic>.from(user);
+          final customer = map.putIfAbsent(user['id'].toString(), () {
+            return {...Map<String, dynamic>.from(user), 'plates': <String>{}};
+          });
+          final vehicle = row['vehicles'];
+          final plate = (vehicle is Map ? vehicle['plate_number'] : '')
+              .toString()
+              .trim();
+          if (plate.isNotEmpty) {
+            (customer['plates'] as Set<String>).add(plate);
+          }
         }
       }
       if (!mounted) return;
@@ -106,6 +120,15 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
 
   @override
   Widget build(BuildContext context) {
+    final query = searchCtrl.text.trim().toLowerCase();
+    final visibleCustomers = customers.where((customer) {
+      final plates = (customer['plates'] as Set<String>).join(' ');
+      return [
+        customer['full_name'],
+        customer['phone'],
+        plates,
+      ].any((value) => (value ?? '').toString().toLowerCase().contains(query));
+    });
     return ListView(
       padding: const EdgeInsets.all(14),
       children: [
@@ -131,14 +154,24 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
           onPressed: sending ? null : _sendOffer,
           label: Text(
             _txt(
-              'حفظ العرض',
-              'Teklifi Kaydet',
+              'إرسال إشعار التطبيق إلى جميع العملاء',
+              'Tüm Müşterilere Uygulama Bildirimi Gönder',
               'Enregistrer l’offre',
-              'Save Offer',
+              'Send In-App Notification to All Customers',
             ),
           ),
         ),
         const Divider(height: 24),
+        TextField(
+          controller: searchCtrl,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: 'Plaka, ad veya telefon ara...',
+            prefixIcon: const Icon(Icons.search),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        const SizedBox(height: 8),
         if (loadingCustomers)
           const Center(child: CircularProgressIndicator())
         else if (customerLoadError != null)
@@ -151,7 +184,7 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
             ),
           )
         else
-          ...customers.map(
+          ...visibleCustomers.map(
             (u) => Card(
               child: ListTile(
                 leading: const CircleAvatar(
@@ -162,7 +195,10 @@ class _OwnerOffersTabState extends State<OwnerOffersTab> {
                   u['full_name'] ?? '',
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
-                subtitle: Text(u['phone'] ?? ''),
+                subtitle: Text(
+                  'Plaka: ${(u['plates'] as Set<String>).join(', ')}\n'
+                  'Telefon: ${u['phone'] ?? ''}',
+                ),
                 trailing: IconButton(
                   icon: const Icon(Icons.send, color: Colors.green),
                   onPressed: () async {

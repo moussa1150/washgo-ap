@@ -3,7 +3,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'lang.dart';
 import 'offline_sync_service.dart';
-import 'order_stage_timeline.dart';
 import 'wa_helper.dart';
 
 class OwnerReportsTab extends StatefulWidget {
@@ -15,7 +14,9 @@ class OwnerReportsTab extends StatefulWidget {
 
 class _OwnerReportsTabState extends State<OwnerReportsTab> {
   final db = Supabase.instance.client;
+  final _reportSearchCtrl = TextEditingController();
   String period = 'day';
+  String _reportSection = 'washed';
   late Future<Map<String, dynamic>> _financeFuture;
   String tr(String k) => L.t(widget.lang, k);
 
@@ -27,6 +28,12 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
 
   void _reloadFinance() {
     setState(() => _financeFuture = _loadFinance());
+  }
+
+  @override
+  void dispose() {
+    _reportSearchCtrl.dispose();
+    super.dispose();
   }
 
   String _txt(String ar, String tr, String fr, String en) {
@@ -49,7 +56,7 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
       final ords = await db
           .from('orders')
           .select(
-            '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone)',
+            '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone), car_washes(loyalty_target)',
           )
           .eq('car_wash_id', widget.washId)
           .eq('status', 'completed')
@@ -108,6 +115,113 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
 
   String _dateKey(DateTime date) =>
       '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  void _showOrderProfile(
+    Map<String, dynamic> order,
+    List<Map<String, dynamic>> history,
+  ) {
+    final vehicle = order['vehicles'] is Map
+        ? Map<String, dynamic>.from(order['vehicles'] as Map)
+        : <String, dynamic>{};
+    final customer = order['users'] is Map
+        ? Map<String, dynamic>.from(order['users'] as Map)
+        : <String, dynamic>{};
+    final plate = (vehicle['plate_number'] ?? '').toString().toUpperCase();
+    final phone = (customer['phone'] ?? '').toString();
+    final visits =
+        history.where((visit) {
+          final visitVehicle = visit['vehicles'] is Map
+              ? visit['vehicles'] as Map
+              : const {};
+          final visitCustomer = visit['users'] is Map
+              ? visit['users'] as Map
+              : const {};
+          return (plate.isNotEmpty &&
+                  (visitVehicle['plate_number'] ?? '')
+                          .toString()
+                          .toUpperCase() ==
+                      plate) ||
+              (phone.isNotEmpty && visitCustomer['phone'] == phone);
+        }).toList()..sort(
+          (a, b) => (a['created_at'] ?? '').toString().compareTo(
+            (b['created_at'] ?? '').toString(),
+          ),
+        );
+    final totalPaid = visits
+        .where((visit) => visit['is_paid'] != false)
+        .fold<double>(
+          0,
+          (sum, visit) =>
+              sum + (double.tryParse('${visit['total_price'] ?? 0}') ?? 0),
+        );
+    final debt = visits
+        .where((visit) => visit['is_paid'] == false)
+        .fold<double>(
+          0,
+          (sum, visit) =>
+              sum + (double.tryParse('${visit['total_price'] ?? 0}') ?? 0),
+        );
+    final earned = visits
+        .where((visit) => visit['loyalty_wash_earned'] == true)
+        .length;
+    final redeemed = visits
+        .where((visit) => visit['loyalty_reward_applied'] == true)
+        .length;
+    final target =
+        (order['car_washes']?['loyalty_target'] as num?)?.toInt() ?? 5;
+    final points = (earned - redeemed * target).clamp(0, target);
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Plaka ve Müşteri Detaylı Raporu'),
+        content: SizedBox(
+          width: 560,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Plaka: $plate • ${vehicle['car_model'] ?? '—'}'),
+                Text('Müşteri: ${customer['full_name'] ?? '—'} • $phone'),
+                Text(
+                  'Toplam ziyaret: ${visits.length} • Ödenen: ${totalPaid.toStringAsFixed(2)} TRY',
+                ),
+                Text('Ödenmemiş borç: ${debt.toStringAsFixed(2)} TRY'),
+                Text('Plaka sadakati: $points / $target'),
+                const Divider(),
+                for (final visit in visits)
+                  ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '${visit['selected_service'] ?? '—'} • ${visit['total_price'] ?? 0} TRY • ${visit['payment_method'] ?? '—'}',
+                    ),
+                    subtitle: Text(
+                      '${visit['created_at'] ?? ''}\n'
+                      'Bekleme ${_time(visit['waiting_at'])} · '
+                      'Yıkama ${_time(visit['started_at'])} · '
+                      'Hazır ${_time(visit['ready_at'])} · '
+                      'Teslim ${_time(visit['completed_at'])}',
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Kapat'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _time(Object? raw) {
+    final date = DateTime.tryParse((raw ?? '').toString())?.toLocal();
+    if (date == null) return '—';
+    return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+  }
 
   Future<void> _collectDebt(Map<String, dynamic> order) async {
     final method = await showDialog<String>(
@@ -391,6 +505,27 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                   o['is_paid'] == false,
             )
             .toList();
+        final searchQuery = _reportSearchCtrl.text.trim().toLowerCase();
+        final searchableOrders = searchQuery.isEmpty
+            ? list
+            : allOrds.where((order) {
+                final vehicle = order['vehicles'] is Map
+                    ? order['vehicles'] as Map
+                    : const {};
+                final customer = order['users'] is Map
+                    ? order['users'] as Map
+                    : const {};
+                return [
+                  vehicle['plate_number'],
+                  vehicle['car_model'],
+                  customer['full_name'],
+                  customer['phone'],
+                ].any(
+                  (value) => (value ?? '').toString().toLowerCase().contains(
+                    searchQuery,
+                  ),
+                );
+              }).toList();
 
         final expList = allExps.where((e) {
           final dt = DateTime.tryParse((e['created_at'] ?? '').toString())
@@ -578,29 +713,66 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                   '${closing['cars_count']} ${tr('washed_cnt')} · ${closing['total_amount']} TRY',
                 ),
               ),
+            const SizedBox(height: 12),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                  value: 'washed',
+                  label: Text('Yıkanan Araçlar'),
+                  icon: Icon(Icons.directions_car),
+                ),
+                ButtonSegment(
+                  value: 'expenses',
+                  label: Text('Giderler'),
+                  icon: Icon(Icons.receipt_long),
+                ),
+                ButtonSegment(
+                  value: 'debts',
+                  label: Text('Veresiye / Borçlar'),
+                  icon: Icon(Icons.account_balance_wallet),
+                ),
+              ],
+              selected: {_reportSection},
+              onSelectionChanged: (value) =>
+                  setState(() => _reportSection = value.first),
+            ),
+            if (_reportSection == 'washed') ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: _reportSearchCtrl,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Plaka, Telefon veya Müşteri Ara...',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
-                OutlinedButton.icon(
-                  icon: const Icon(
-                    Icons.remove_circle_outline,
-                    color: Colors.red,
-                  ),
-                  onPressed: _addExpenseDialog,
-                  label: Text(
-                    _txt(
-                      'إضافة مصروف',
-                      'Gider Ekle',
-                      'Ajouter Dépense',
-                      'Add Expense',
-                    ),
-                    style: const TextStyle(
+                if (_reportSection == 'expenses')
+                  OutlinedButton.icon(
+                    icon: const Icon(
+                      Icons.remove_circle_outline,
                       color: Colors.red,
-                      fontWeight: FontWeight.bold,
+                    ),
+                    onPressed: _addExpenseDialog,
+                    label: Text(
+                      _txt(
+                        'إضافة مصروف',
+                        'Gider Ekle',
+                        'Ajouter Dépense',
+                        'Add Expense',
+                      ),
+                      style: const TextStyle(
+                        color: Colors.red,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                ),
                 ElevatedButton.icon(
                   icon: const Icon(Icons.share),
                   onPressed: () => _shareReport(
@@ -639,7 +811,7 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                 ],
               ],
             ),
-            if (expList.isNotEmpty) ...[
+            if (_reportSection == 'expenses' && expList.isNotEmpty) ...[
               const SizedBox(height: 10),
               ...expList.map(
                 (e) => Card(
@@ -663,7 +835,7 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                 ),
               ),
             ],
-            if (debts.isNotEmpty) ...[
+            if (_reportSection == 'debts' && debts.isNotEmpty) ...[
               const Divider(height: 20),
               const Text(
                 'Veresiye / Borçlar',
@@ -698,47 +870,75 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                 );
               }),
             ],
-            const Divider(height: 20),
-            ...list.map((o) {
-              final v = o['vehicles'] ?? {};
-              final u = o['users'] ?? {};
-              final isCard = o['payment_method'] == 'card';
-              return Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                child: ListTile(
-                  leading: Icon(
-                    isCard ? Icons.credit_card : Icons.payments,
-                    color: isCard ? const Color(0xFF0F2C59) : Colors.green,
-                  ),
-                  title: Text(
-                    '${v['plate_number'] ?? ''} • ${o['selected_service'] ?? ''}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text((v['car_model'] ?? '').toString()),
-                      Text(
-                        '👤 ${u['full_name'] ?? 'Müşteri'}  •  📞 ${u['phone'] ?? '—'}',
+            if (_reportSection == 'washed') ...[
+              const Divider(height: 20),
+              ...searchableOrders.map((o) {
+                final v = o['vehicles'] ?? {};
+                final u = o['users'] ?? {};
+                final isCard = o['payment_method'] == 'card';
+                return InkWell(
+                  onTap: () => _showOrderProfile(o, allOrds),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Card(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
                       ),
-                      Text(
-                        '🧼 ${o['selected_service'] ?? ''}  •  ${o['payment_method'] == 'card' ? 'Kart' : 'Nakit'}',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                isCard ? Icons.credit_card : Icons.payments,
+                                color: isCard
+                                    ? const Color(0xFF0F2C59)
+                                    : Colors.green,
+                                size: 19,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  '${v['plate_number'] ?? ''} • ${v['car_model'] ?? ''}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${o['total_price'] ?? 0} TRY',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F2C59),
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            '${u['full_name'] ?? 'Müşteri'} • ${u['phone'] ?? '—'} • ${o['selected_service'] ?? ''} • ${isCard ? 'Kart' : 'Nakit'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Text('Bekliyor ${_time(o['waiting_at'])}'),
+                              const Text('  ·  '),
+                              Text('Yıkama ${_time(o['started_at'])}'),
+                              const Text('  ·  '),
+                              Text('Teslim ${_time(o['completed_at'])}'),
+                            ],
+                          ),
+                        ],
                       ),
-                      OrderStageTimeline(order: o, lang: widget.lang),
-                    ],
-                  ),
-                  trailing: Text(
-                    '${o['total_price'] ?? 0} TRY',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                      color: Color(0xFF0F2C59),
                     ),
                   ),
-                ),
-              );
-            }),
+                );
+              }),
+            ],
           ],
         );
       },

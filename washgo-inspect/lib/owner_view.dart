@@ -14,6 +14,64 @@ import 'offline_sync_service.dart';
 import 'order_stage_timeline.dart';
 import 'washgo_alerts.dart';
 
+class _WashingGlowCard extends StatefulWidget {
+  final Widget child;
+
+  const _WashingGlowCard({required this.child});
+
+  @override
+  State<_WashingGlowCard> createState() => _WashingGlowCardState();
+}
+
+class _WashingGlowCardState extends State<_WashingGlowCard>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _controller,
+    child: widget.child,
+    builder: (context, child) {
+      final phase = _controller.value;
+      return Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+            begin: Alignment(-1 + 2 * phase, -1),
+            end: Alignment(1 - 2 * phase, 1),
+            colors: const [
+              Color(0xFF00A8E8),
+              Color(0xFF80DEEA),
+              Color(0xFF1976D2),
+              Color(0xFF00A8E8),
+            ],
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(
+                0xFF00A8E8,
+              ).withValues(alpha: 0.16 + 0.18 * (1 - (phase - 0.5).abs() * 2)),
+              blurRadius: 8 + 5 * phase,
+            ),
+          ],
+        ),
+        child: child,
+      );
+    },
+  );
+}
+
 class OwnerView extends StatefulWidget {
   final String lang, washId;
   final bool isStaff;
@@ -39,6 +97,7 @@ class _OwnerViewState extends State<OwnerView> {
   bool _registeringInSheet = false;
   String? loadError;
   String? _debtWarning;
+  List<Map<String, dynamic>> _unpaidDebts = [];
   Timer? _lookupTimer;
   Timer? _debtLookupTimer;
   Timer? _elapsedTimer;
@@ -216,7 +275,7 @@ class _OwnerViewState extends State<OwnerView> {
       var query = db
           .from('orders')
           .select(
-            'total_price, vehicles(plate_number), users!orders_customer_id_fkey(phone)',
+            'id, total_price, vehicles(plate_number), users!orders_customer_id_fkey(phone)',
           )
           .eq('car_wash_id', widget.washId)
           .eq('payment_method', 'credit')
@@ -238,13 +297,41 @@ class _OwnerViewState extends State<OwnerView> {
       );
       if (!mounted) return;
       setState(() {
+        _unpaidDebts = List<Map<String, dynamic>>.from(rows);
         _debtWarning = amount > 0
-            ? '⚠️ Ödenmemiş müşteri borcu: ${amount.toStringAsFixed(2)} TRY'
+            ? 'Dikkat! Bu müşterinin/aracın ödenmemiş borcu bulunmaktadır: ${amount.toStringAsFixed(2)} TRY'
             : null;
       });
     } catch (error) {
       if (revision == _debtLookupRevision) _showDatabaseError(error);
     }
+  }
+
+  Future<void> _collectRegistrationDebt() async {
+    final debtIds = _unpaidDebts.map((order) => order['id']).toList();
+    if (debtIds.isEmpty) return;
+    await _runDatabaseAction(() async {
+      await db
+          .from('orders')
+          .update({
+            'payment_method': 'cash',
+            'is_paid': true,
+            'paid_at': DateTime.now().toUtc().toIso8601String(),
+          })
+          .inFilter('id', debtIds)
+          .eq('is_paid', false);
+      if (!mounted) return;
+      setState(() {
+        _unpaidDebts = [];
+        _debtWarning = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Borç tahsil edildi ve kasaya eklendi.'),
+          backgroundColor: Colors.green,
+        ),
+      );
+    });
   }
 
   Future<void> _lookupPlate(String v, int revision) async {
@@ -652,142 +739,162 @@ class _OwnerViewState extends State<OwnerView> {
         : widget.lang == 'fr'
         ? 'Notes véhicule (permanentes)'
         : 'Car Notes (Saved for future visits)';
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(18),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 10,
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: pCtrl,
-                onChanged: _schedulePlateLookup,
-                textCapitalization: TextCapitalization.characters,
-                decoration: InputDecoration(
-                  labelText: tr('plate'),
-                  prefixIcon: const Icon(
-                    Icons.directions_car,
-                    color: Color(0xFF0F2C59),
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(18),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  blurRadius: 10,
                 ),
-              ),
-              const SizedBox(height: 12),
-              WaHelper.phoneRow(
-                code: pCode,
-                onCodeChanged: (v) => setState(() => pCode = v),
-                ctrl: phCtrl,
-                label: tr('phone'),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: nCtrl,
-                decoration: InputDecoration(
-                  labelText: tr('cust_name'),
-                  prefixIcon: const Icon(Icons.person_outline),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              CarBrandModelFields(
-                initialValue: mCtrl.text,
-                lang: widget.lang,
-                onChanged: (value) => mCtrl.text = value,
-                onSuggestedType: (value) => setState(() => carType = value),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                decoration: InputDecoration(
-                  labelText: noteLbl,
-                  prefixIcon: const Icon(
-                    Icons.sticky_note_2_outlined,
-                    color: Colors.orange,
-                  ),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              SegmentedButton<String>(
-                segments: [
-                  ButtonSegment(value: 'sedan', label: Text(tr('sedan'))),
-                  ButtonSegment(value: 'suv', label: Text(tr('suv'))),
-                ],
-                selected: {carType},
-                onSelectionChanged: (s) => setState(() => carType = s.first),
-              ),
-              const SizedBox(height: 14),
-              if (services.isNotEmpty)
-                DropdownButtonFormField<Map<String, dynamic>>(
-                  initialValue: selectedSrv,
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: pCtrl,
+                  onChanged: _schedulePlateLookup,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
+                  textCapitalization: TextCapitalization.characters,
                   decoration: InputDecoration(
-                    labelText: tr('srv_name'),
+                    labelText: tr('plate'),
+                    prefixIcon: const Icon(
+                      Icons.directions_car,
+                      color: Color(0xFF0F2C59),
+                    ),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  items: services
-                      .map(
-                        (s) => DropdownMenuItem(
-                          value: s,
-                          child: Text(
-                            '${s['name']} (${carType == 'suv' ? s['price_suv'] : s['price_sedan']})',
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (v) => setState(() => selectedSrv = v),
                 ),
-              if (_debtWarning != null)
-                Container(
-                  margin: const EdgeInsets.only(top: 12),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.red.shade300),
+                const SizedBox(height: 12),
+                WaHelper.phoneRow(
+                  code: pCode,
+                  onCodeChanged: (v) => setState(() => pCode = v),
+                  ctrl: phCtrl,
+                  label: tr('phone'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nCtrl,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
+                  decoration: InputDecoration(
+                    labelText: tr('cust_name'),
+                    prefixIcon: const Icon(Icons.person_outline),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                   ),
-                  child: Text(
-                    _debtWarning!,
-                    style: TextStyle(
-                      color: Colors.red.shade900,
+                ),
+                const SizedBox(height: 12),
+                CarBrandModelFields(
+                  initialValue: mCtrl.text,
+                  lang: widget.lang,
+                  onChanged: (value) => mCtrl.text = value,
+                  onSuggestedType: (value) => setState(() => carType = value),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
+                  decoration: InputDecoration(
+                    labelText: noteLbl,
+                    prefixIcon: const Icon(
+                      Icons.sticky_note_2_outlined,
+                      color: Colors.orange,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SegmentedButton<String>(
+                  segments: [
+                    ButtonSegment(value: 'sedan', label: Text(tr('sedan'))),
+                    ButtonSegment(value: 'suv', label: Text(tr('suv'))),
+                  ],
+                  selected: {carType},
+                  onSelectionChanged: (s) => setState(() => carType = s.first),
+                ),
+                const SizedBox(height: 14),
+                if (services.isNotEmpty)
+                  DropdownButtonFormField<Map<String, dynamic>>(
+                    initialValue: selectedSrv,
+                    decoration: InputDecoration(
+                      labelText: tr('srv_name'),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    items: services
+                        .map(
+                          (s) => DropdownMenuItem(
+                            value: s,
+                            child: Text(
+                              '${s['name']} (${carType == 'suv' ? s['price_suv'] : s['price_sedan']})',
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setState(() => selectedSrv = v),
+                  ),
+                if (_debtWarning != null)
+                  Container(
+                    margin: const EdgeInsets.only(top: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.red.shade300),
+                    ),
+                    child: Text(
+                      _debtWarning!,
+                      style: TextStyle(
+                        color: Colors.red.shade900,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                if (_debtWarning != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: FilledButton.icon(
+                      onPressed: saving ? null : _collectRegistrationDebt,
+                      icon: const Icon(Icons.payments_outlined),
+                      label: const Text('Borcu Tahsil Et'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.deepOrange,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 18),
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.add_circle_outline),
+                  onPressed: saving ? null : _addWalkIn,
+                  label: Text(
+                    tr('add_car'),
+                    style: const TextStyle(
+                      fontSize: 16,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
                 ),
-              const SizedBox(height: 18),
-              ElevatedButton.icon(
-                icon: const Icon(Icons.add_circle_outline),
-                onPressed: saving ? null : _addWalkIn,
-                label: Text(
-                  tr('add_car'),
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -816,7 +923,7 @@ class _OwnerViewState extends State<OwnerView> {
         : st == 'ready'
         ? Colors.green
         : const Color(0xFF0F2C59);
-    return Container(
+    final card = Container(
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -1158,6 +1265,7 @@ class _OwnerViewState extends State<OwnerView> {
         ],
       ),
     );
+    return st == 'washing' ? _WashingGlowCard(child: card) : card;
   }
 
   Widget _elapsedWashLabel(Map<String, dynamic> order) {
@@ -1254,8 +1362,7 @@ class _OwnerViewState extends State<OwnerView> {
     required List<Map<String, dynamic>> ready,
     required bool showReadySection,
   }) {
-    return SizedBox(
-      width: 340,
+    return Expanded(
       child: Column(
         children: [
           Container(
@@ -1377,25 +1484,23 @@ class _OwnerViewState extends State<OwnerView> {
             );
             return (first ?? DateTime(0)).compareTo(second ?? DateTime(0));
           });
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildKanbanColumn(
-                title: '⏳ Bekliyor',
-                active: waiting,
-                ready: const [],
-                showReadySection: false,
-              ),
-              _buildKanbanColumn(
-                title: '🧼 Yıkanıyor & ✅ Hazır',
-                active: washing,
-                ready: ready,
-                showReadySection: true,
-              ),
-            ],
-          ),
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildKanbanColumn(
+              title: '⏳ Bekliyor',
+              active: waiting,
+              ready: const [],
+              showReadySection: false,
+            ),
+            const SizedBox(width: 6),
+            _buildKanbanColumn(
+              title: '🧼 Yıkanıyor / ✅ Hazır',
+              active: washing,
+              ready: ready,
+              showReadySection: true,
+            ),
+          ],
         );
       },
     );
@@ -1461,7 +1566,11 @@ class _OwnerViewState extends State<OwnerView> {
       );
     }
     final tabs = <Tab>[], views = <Widget>[];
+    var ordersTabIndex = -1;
     if (perms['ord'] == true) {
+      ordersTabIndex = tabs.length;
+      tabs.add(Tab(text: tr('t_ord')));
+      views.add(_buildOrdersTab());
       tabs.add(
         Tab(
           child: FutureBuilder(
@@ -1481,8 +1590,6 @@ class _OwnerViewState extends State<OwnerView> {
         ),
       );
       views.add(_buildAppointmentsTab());
-      tabs.add(Tab(text: tr('t_ord')));
-      views.add(_buildOrdersTab());
     }
     if (perms['rep'] == true) {
       tabs.add(Tab(text: tr('t_rep')));
@@ -1520,8 +1627,18 @@ class _OwnerViewState extends State<OwnerView> {
           ],
           bottom: TabBar(isScrollable: true, tabs: tabs),
         ),
-        floatingActionButton: perms['reg'] == true
-            ? FloatingActionButton(
+        floatingActionButton: Builder(
+          builder: (context) {
+            if (perms['reg'] != true || ordersTabIndex < 0) {
+              return const SizedBox.shrink();
+            }
+            final controller = DefaultTabController.of(context);
+            return AnimatedBuilder(
+              animation: controller,
+              builder: (context, child) => controller.index == ordersTabIndex
+                  ? child!
+                  : const SizedBox.shrink(),
+              child: FloatingActionButton(
                 tooltip: tr('t_reg'),
                 onPressed: _showRegisterSheet,
                 child: const Stack(
@@ -1539,8 +1656,10 @@ class _OwnerViewState extends State<OwnerView> {
                     ),
                   ],
                 ),
-              )
-            : null,
+              ),
+            );
+          },
+        ),
         body: Column(
           children: [
             OfflineSyncBanner(lang: widget.lang),

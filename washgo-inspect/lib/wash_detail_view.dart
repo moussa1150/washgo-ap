@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'lang.dart';
 import 'wash_track_tab.dart';
@@ -9,6 +12,7 @@ import 'wa_helper.dart';
 import 'offline_sync_service.dart';
 import 'order_stage_timeline.dart';
 import 'car_catalog.dart';
+import 'washgo_alerts.dart';
 
 class WashDetailView extends StatefulWidget {
   final String lang;
@@ -40,6 +44,8 @@ class _WashDetailViewState extends State<WashDetailView> {
   String? selectedTime, selectedSrvName;
   double? pLat, pLng;
   bool loading = false, gpsOk = false;
+  Map<String, dynamic>? latestOffer;
+  RealtimeChannel? _offersChannel;
   List<Map<String, dynamic>> services = [];
   String tr(String k) => L.t(widget.lang, k);
 
@@ -54,6 +60,7 @@ class _WashDetailViewState extends State<WashDetailView> {
       selectedSrvName = services.first['name']?.toString();
     }
     _loadSavedCustomer();
+    _loadLatestOffer();
   }
 
   @override
@@ -64,7 +71,53 @@ class _WashDetailViewState extends State<WashDetailView> {
     modelCtrl.dispose();
     noteCtrl.dispose();
     addrCtrl.dispose();
+    final channel = _offersChannel;
+    if (channel != null) unawaited(db.removeChannel(channel));
     super.dispose();
+  }
+
+  Future<void> _loadLatestOffer() async {
+    try {
+      final washId = widget.wash['id'].toString();
+      final row = await db
+          .from('wash_offers')
+          .select('id, title, body, created_at')
+          .eq('car_wash_id', washId)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      if (mounted && row != null) setState(() => latestOffer = row);
+      _offersChannel ??= db
+          .channel('wash-detail-offers-$washId')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'wash_offers',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'car_wash_id',
+              value: washId,
+            ),
+            callback: (payload) {
+              if (!mounted) return;
+              final offer = Map<String, dynamic>.from(payload.newRecord);
+              setState(() => latestOffer = offer);
+              unawaited(
+                WashGoAlerts.notify(
+                  title: 'WashGo • ${offer['title'] ?? 'Yeni kampanya'}',
+                  body: (offer['body'] ?? '').toString(),
+                ),
+              );
+            },
+          )
+          .subscribe();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   Future<void> _loadSavedCustomer() async {
@@ -282,139 +335,86 @@ class _WashDetailViewState extends State<WashDetailView> {
           : (services.isNotEmpty ? services.first : null),
     );
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        if (loyaltyTxt.isNotEmpty)
-          Container(
-            margin: const EdgeInsets.only(bottom: 14),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFFE6F4FA),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFF00A8E8)),
-            ),
-            child: Row(
-              children: [
-                const Icon(Icons.star, color: Color(0xFF0F2C59)),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    loyaltyTxt,
+    return Padding(
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom,
+      ),
+      child: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (latestOffer != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  colors: [Color(0xFFFFF3D6), Color(0xFFFFFAEE)],
+                ),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFFFD773)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '🎉 ${latestOffer!['title'] ?? ''}',
                     style: const TextStyle(
+                      color: Color(0xFF7A4B00),
                       fontWeight: FontWeight.bold,
-                      color: Color(0xFF0F2C59),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-        if (isBusy)
-          Container(
-            margin: const EdgeInsets.only(bottom: 14),
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: Colors.orange.shade50,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: Colors.orange),
-            ),
-            child: Text(
-              '⚠️ $busyMsg',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.orange.shade900,
+                  Text((latestOffer!['body'] ?? '').toString()),
+                ],
               ),
             ),
-          ),
-        TextField(
-          controller: plateCtrl,
-          textCapitalization: TextCapitalization.characters,
-          decoration: InputDecoration(
-            labelText: tr('plate'),
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 10),
-        CarBrandModelFields(
-          initialValue: modelCtrl.text,
-          lang: widget.lang,
-          onChanged: (value) => modelCtrl.text = value,
-          onSuggestedType: (value) => setState(() => carType = value),
-        ),
-        const SizedBox(height: 12),
-        SegmentedButton<String>(
-          segments: [
-            ButtonSegment(
-              value: 'sedan',
-              icon: const Icon(Icons.directions_car),
-              label: Text(tr('sedan')),
-            ),
-            ButtonSegment(
-              value: 'suv',
-              icon: const Icon(Icons.airport_shuttle),
-              label: Text(tr('suv')),
-            ),
-          ],
-          selected: {carType},
-          onSelectionChanged: (s) => setState(() => carType = s.first),
-        ),
-        const SizedBox(height: 14),
-        if (services.isNotEmpty)
-          DropdownButtonFormField<String>(
-            initialValue:
-                services.any((e) => e['name'].toString() == selectedSrvName)
-                ? selectedSrvName
-                : services.first['name'].toString(),
-            decoration: InputDecoration(
-              labelText: tr('srv_name'),
-              prefixIcon: const Icon(
-                Icons.local_car_wash,
-                color: Color(0xFF0F2C59),
-              ),
-              filled: true,
-              fillColor: Colors.white,
-              border: OutlineInputBorder(
+          if (loyaltyTxt.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE6F4FA),
                 borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFF00A8E8)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.star, color: Color(0xFF0F2C59)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      loyaltyTxt,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF0F2C59),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            items: services.map((s) {
-              final p = _getSrvPrice(s);
-              return DropdownMenuItem<String>(
-                value: s['name'].toString(),
-                child: Text(
-                  '${s['name']}  —  $p',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+          if (isBusy)
+            Container(
+              margin: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.orange.shade50,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.orange),
+              ),
+              child: Text(
+                '⚠️ $busyMsg',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  color: Colors.orange.shade900,
                 ),
-              );
-            }).toList(),
-            onChanged: (v) => setState(() => selectedSrvName = v),
-          ),
-        const SizedBox(height: 12),
-        SegmentedButton<String>(
-          segments: [
-            ButtonSegment(
-              value: 'in_shop',
-              icon: const Icon(Icons.store),
-              label: Text(inShopLbl),
+              ),
             ),
-            ButtonSegment(
-              value: 'home_delivery',
-              icon: const Icon(Icons.home),
-              label: Text(homeLbl),
-            ),
-          ],
-          selected: {orderType},
-          onSelectionChanged: (s) => setState(() => orderType = s.first),
-        ),
-        if (orderType == 'home_delivery') ...[
-          const SizedBox(height: 10),
           TextField(
-            controller: addrCtrl,
+            controller: plateCtrl,
+            textCapitalization: TextCapitalization.characters,
+            scrollPadding: const EdgeInsets.only(bottom: 160),
             decoration: InputDecoration(
-              labelText: tr('wash_adr'),
+              labelText: tr('plate'),
               filled: true,
               fillColor: Colors.white,
               border: OutlineInputBorder(
@@ -422,87 +422,180 @@ class _WashDetailViewState extends State<WashDetailView> {
               ),
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
+          CarBrandModelFields(
+            initialValue: modelCtrl.text,
+            lang: widget.lang,
+            onChanged: (value) => modelCtrl.text = value,
+            onSuggestedType: (value) => setState(() => carType = value),
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment(
+                value: 'sedan',
+                icon: const Icon(Icons.directions_car),
+                label: Text(tr('sedan')),
+              ),
+              ButtonSegment(
+                value: 'suv',
+                icon: const Icon(Icons.airport_shuttle),
+                label: Text(tr('suv')),
+              ),
+            ],
+            selected: {carType},
+            onSelectionChanged: (s) => setState(() => carType = s.first),
+          ),
+          const SizedBox(height: 14),
+          if (services.isNotEmpty)
+            DropdownButtonFormField<String>(
+              initialValue:
+                  services.any((e) => e['name'].toString() == selectedSrvName)
+                  ? selectedSrvName
+                  : services.first['name'].toString(),
+              decoration: InputDecoration(
+                labelText: tr('srv_name'),
+                prefixIcon: const Icon(
+                  Icons.local_car_wash,
+                  color: Color(0xFF0F2C59),
+                ),
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              items: services.map((s) {
+                final p = _getSrvPrice(s);
+                return DropdownMenuItem<String>(
+                  value: s['name'].toString(),
+                  child: Text(
+                    '${s['name']}  —  $p',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                );
+              }).toList(),
+              onChanged: (v) => setState(() => selectedSrvName = v),
+            ),
+          const SizedBox(height: 12),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment(
+                value: 'in_shop',
+                icon: const Icon(Icons.store),
+                label: Text(inShopLbl),
+              ),
+              ButtonSegment(
+                value: 'home_delivery',
+                icon: const Icon(Icons.home),
+                label: Text(homeLbl),
+              ),
+            ],
+            selected: {orderType},
+            onSelectionChanged: (s) => setState(() => orderType = s.first),
+          ),
+          if (orderType == 'home_delivery') ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: addrCtrl,
+              scrollPadding: const EdgeInsets.only(bottom: 160),
+              decoration: InputDecoration(
+                labelText: tr('wash_adr'),
+                filled: true,
+                fillColor: Colors.white,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              icon: Icon(gpsOk ? Icons.check_circle : Icons.my_location),
+              label: Text(tr('get_gps')),
+              onPressed: _getPickupGps,
+            ),
+          ],
+          const SizedBox(height: 12),
           OutlinedButton.icon(
-            icon: Icon(gpsOk ? Icons.check_circle : Icons.my_location),
-            label: Text(tr('get_gps')),
-            onPressed: _getPickupGps,
+            icon: const Icon(Icons.access_time, color: Color(0xFF0F2C59)),
+            label: Text(
+              selectedTime ?? tr('pick_time'),
+              style: const TextStyle(
+                fontWeight: FontWeight.bold,
+                color: Color(0xFF0F2C59),
+              ),
+            ),
+            style: OutlinedButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 13),
+              backgroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
+            onPressed: () async {
+              final d = await showDatePicker(
+                context: context,
+                initialDate: DateTime.now(),
+                firstDate: DateTime.now(),
+                lastDate: DateTime.now().add(const Duration(days: 30)),
+              );
+              if (d == null || !mounted) return;
+              final t = await showTimePicker(
+                context: context,
+                initialTime: TimeOfDay.now(),
+              );
+              if (t != null && mounted) {
+                setState(
+                  () => selectedTime =
+                      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${t.format(context)}',
+                );
+              }
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: nameCtrl,
+            scrollPadding: const EdgeInsets.only(bottom: 160),
+            decoration: InputDecoration(
+              labelText: fullNameLbl,
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          WaHelper.phoneRow(
+            code: pCode,
+            onCodeChanged: (v) => setState(() => pCode = v),
+            ctrl: phoneCtrl,
+            label: tr('phone'),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: noteCtrl,
+            maxLines: 3,
+            scrollPadding: const EdgeInsets.only(bottom: 160),
+            decoration: InputDecoration(
+              labelText: 'Müşteri Notu (İsteğe bağlı)',
+              filled: true,
+              fillColor: Colors.white,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          ElevatedButton(
+            onPressed: (loading || isBusy) ? null : _submitOrder,
+            child: Text(
+              '${tr('book')}  ($currentPrice)',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+            ),
           ),
         ],
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          icon: const Icon(Icons.access_time, color: Color(0xFF0F2C59)),
-          label: Text(
-            selectedTime ?? tr('pick_time'),
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF0F2C59),
-            ),
-          ),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
-          onPressed: () async {
-            final d = await showDatePicker(
-              context: context,
-              initialDate: DateTime.now(),
-              firstDate: DateTime.now(),
-              lastDate: DateTime.now().add(const Duration(days: 30)),
-            );
-            if (d == null || !mounted) return;
-            final t = await showTimePicker(
-              context: context,
-              initialTime: TimeOfDay.now(),
-            );
-            if (t != null && mounted) {
-              setState(
-                () => selectedTime =
-                    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${t.format(context)}',
-              );
-            }
-          },
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: nameCtrl,
-          decoration: InputDecoration(
-            labelText: fullNameLbl,
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 10),
-        WaHelper.phoneRow(
-          code: pCode,
-          onCodeChanged: (v) => setState(() => pCode = v),
-          ctrl: phoneCtrl,
-          label: tr('phone'),
-        ),
-        const SizedBox(height: 10),
-        TextField(
-          controller: noteCtrl,
-          maxLines: 3,
-          decoration: InputDecoration(
-            labelText: 'Müşteri Notu (İsteğe bağlı)',
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-          ),
-        ),
-        const SizedBox(height: 16),
-        ElevatedButton(
-          onPressed: (loading || isBusy) ? null : _submitOrder,
-          child: Text(
-            '${tr('book')}  ($currentPrice)',
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-          ),
-        ),
-      ],
+      ),
     );
   }
 
@@ -704,6 +797,37 @@ class _WashDetailViewState extends State<WashDetailView> {
           title: Text(
             '${widget.wash['name'] ?? ''} ${cnt > 0 ? '⭐ ${widget.wash['rating']} ($cnt)' : ''}',
           ),
+          actions: [
+            TextButton.icon(
+              onPressed: widget.wash['lat'] is num && widget.wash['lng'] is num
+                  ? () => launchUrl(
+                      WaHelper.mapsUri(
+                        (widget.wash['lat'] as num).toDouble(),
+                        (widget.wash['lng'] as num).toDouble(),
+                      ),
+                      mode: LaunchMode.externalApplication,
+                    )
+                  : null,
+              icon: const Icon(Icons.map_outlined),
+              label: const Text('Harita'),
+            ),
+            TextButton.icon(
+              onPressed:
+                  (widget.wash['contact_phone'] ?? '')
+                      .toString()
+                      .trim()
+                      .isNotEmpty
+                  ? () => launchUrl(
+                      Uri(
+                        scheme: 'tel',
+                        path: widget.wash['contact_phone'].toString(),
+                      ),
+                    )
+                  : null,
+              icon: const Icon(Icons.call_outlined),
+              label: const Text('Ara'),
+            ),
+          ],
           bottom: TabBar(
             tabs: [
               Tab(text: tr('book')),

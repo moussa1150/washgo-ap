@@ -171,6 +171,7 @@ class WaHelper {
           child: TextField(
             controller: ctrl,
             keyboardType: TextInputType.phone,
+            scrollPadding: const EdgeInsets.only(bottom: 160),
             decoration: InputDecoration(labelText: label),
           ),
         ),

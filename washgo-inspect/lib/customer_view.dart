@@ -36,7 +36,12 @@ class _CustomerViewState extends State<CustomerView> {
   String savedPhone = '', savedPlate = '', savedName = '', savedModel = '';
   List<Map<String, dynamic>> allWashes = [];
   List<Map<String, dynamic>> activeOrders = [];
+  final Set<String> _pinnedWashIds = {};
+  final Set<String> _associatedWashIds = {};
+  final Set<String> _dismissedOrderIds = {};
+  final Map<String, Map<String, dynamic>> _washOffers = {};
   RealtimeChannel? _customerOrdersChannel;
+  RealtimeChannel? _customerOffersChannel;
   String tr(String k) => L.t(widget.lang, k);
 
   @override
@@ -69,6 +74,8 @@ class _CustomerViewState extends State<CustomerView> {
     searchCtrl.dispose();
     final channel = _customerOrdersChannel;
     if (channel != null) unawaited(db.removeChannel(channel));
+    final offersChannel = _customerOffersChannel;
+    if (offersChannel != null) unawaited(db.removeChannel(offersChannel));
     super.dispose();
   }
 
@@ -79,6 +86,9 @@ class _CustomerViewState extends State<CustomerView> {
       savedPlate = prefs.getString('user_plate') ?? '';
       savedName = prefs.getString('user_name') ?? '';
       savedModel = prefs.getString('user_model') ?? '';
+      _pinnedWashIds
+        ..clear()
+        ..addAll(prefs.getStringList('pinned_wash_ids') ?? const []);
       lastWashId = prefs.getString('last_wash_id');
       lastWashName = prefs.getString('last_wash_name');
       lastSrvName = prefs.getString('last_srv_name');
@@ -88,7 +98,7 @@ class _CustomerViewState extends State<CustomerView> {
       final res = await db
           .from('car_washes')
           .select(
-            'id, name, address, rating, rating_count, lat, lng, is_open, working_hours, logo_url, loyalty_offer, loyalty_target, services_json, auto_accept_orders, is_busy',
+            'id, name, address, contact_phone, rating, rating_count, lat, lng, is_open, working_hours, logo_url, loyalty_offer, loyalty_target, services_json, auto_accept_orders, is_busy',
           )
           .eq('subscription_status', 'active')
           .eq('is_approved', true);
@@ -124,6 +134,7 @@ class _CustomerViewState extends State<CustomerView> {
       }
       _loadPoints();
       await _loadCustomerActiveOrders();
+      await _loadWashOffers();
     } catch (e) {
       final cachedWashes = OfflineSyncService.readCachedList('car_washes');
       final offline =
@@ -206,7 +217,7 @@ class _CustomerViewState extends State<CustomerView> {
       final rows = await db
           .from('orders')
           .select(
-            '*, vehicles(plate_number, car_model), car_washes(id, name, address, rating, rating_count, services_json, auto_accept_orders, is_busy)',
+            '*, vehicles(plate_number, car_model), car_washes(id, name, address, contact_phone, lat, lng, rating, rating_count, services_json, auto_accept_orders, is_busy)',
           )
           .eq('customer_id', customer['id'])
           .inFilter('status', [
@@ -215,16 +226,134 @@ class _CustomerViewState extends State<CustomerView> {
             'waiting',
             'washing',
             'ready',
+            'completed',
           ])
           .order('created_at', ascending: false);
-      final orders = List<Map<String, dynamic>>.from(rows)
-          .where(
-            (order) =>
-                order['scheduled_time'] != null ||
-                ['washing', 'ready'].contains(order['status']),
-          )
-          .toList();
+      final orders = List<Map<String, dynamic>>.from(rows).where((order) {
+        final id = order['id'].toString();
+        if (_dismissedOrderIds.contains(id)) return false;
+        if (order['status'] == 'completed') {
+          if (order['is_rated'] == true) return false;
+          final completedAt = DateTime.tryParse(
+            (order['completed_at'] ?? '').toString(),
+          )?.toLocal();
+          return completedAt != null &&
+              DateTime.now().difference(completedAt) <=
+                  const Duration(hours: 6);
+        }
+        return order['scheduled_time'] != null ||
+            ['washing', 'ready'].contains(order['status']);
+      }).toList();
+      _associatedWashIds
+        ..clear()
+        ..addAll(orders.map((order) => order['car_wash_id'].toString()));
       if (mounted) setState(() => activeOrders = orders);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _loadWashOffers() async {
+    final washIds = {..._associatedWashIds, ..._pinnedWashIds};
+    if (washIds.isEmpty) return;
+    try {
+      final rows = await db
+          .from('wash_offers')
+          .select('id, car_wash_id, title, body, created_at')
+          .inFilter('car_wash_id', washIds.toList())
+          .order('created_at', ascending: false)
+          .limit(30);
+      if (!mounted) return;
+      setState(() {
+        _washOffers.clear();
+        for (final row in rows) {
+          final washId = row['car_wash_id'].toString();
+          _washOffers.putIfAbsent(washId, () => Map<String, dynamic>.from(row));
+        }
+      });
+      _customerOffersChannel ??= db
+          .channel('customer-offers-${savedPhone.hashCode}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'wash_offers',
+            callback: (payload) {
+              final offer = payload.newRecord;
+              final washId = (offer['car_wash_id'] ?? '').toString();
+              if (!{
+                ..._associatedWashIds,
+                ..._pinnedWashIds,
+              }.contains(washId)) {
+                return;
+              }
+              if (mounted) {
+                setState(
+                  () => _washOffers[washId] = Map<String, dynamic>.from(offer),
+                );
+              }
+              unawaited(
+                WashGoAlerts.notify(
+                  title: 'WashGo • ${offer['title'] ?? 'Yeni kampanya'}',
+                  body: (offer['body'] ?? '').toString(),
+                ),
+              );
+            },
+          )
+          .subscribe();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
+
+  Future<void> _togglePinnedWash(String washId) async {
+    final pinned = !_pinnedWashIds.contains(washId);
+    setState(() {
+      if (pinned) {
+        _pinnedWashIds.add(washId);
+      } else {
+        _pinnedWashIds.remove(washId);
+      }
+    });
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('pinned_wash_ids', _pinnedWashIds.toList());
+      await _loadWashOffers();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (pinned) {
+          _pinnedWashIds.remove(washId);
+        } else {
+          _pinnedWashIds.add(washId);
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+      );
+    }
+  }
+
+  Future<void> _rateHomeOrder(Map<String, dynamic> order, int rating) async {
+    try {
+      await db.rpc(
+        'washgo_submit_order_rating',
+        params: {'p_order_id': order['id'], 'p_rating': rating},
+      );
+      if (!mounted) return;
+      setState(() {
+        _dismissedOrderIds.add(order['id'].toString());
+        activeOrders.removeWhere(
+          (item) => item['id'].toString() == order['id'].toString(),
+        );
+      });
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -378,6 +507,7 @@ class _CustomerViewState extends State<CustomerView> {
                 const SizedBox(height: 12),
                 TextField(
                   controller: nameCtrl,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
                   decoration: InputDecoration(
                     labelText: tr('cust_name'),
                     border: OutlineInputBorder(
@@ -389,6 +519,7 @@ class _CustomerViewState extends State<CustomerView> {
                 TextField(
                   controller: phoneCtrl,
                   keyboardType: TextInputType.phone,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
                   decoration: InputDecoration(
                     labelText: tr('phone'),
                     border: OutlineInputBorder(
@@ -400,6 +531,7 @@ class _CustomerViewState extends State<CustomerView> {
                 TextField(
                   controller: plateCtrl,
                   textCapitalization: TextCapitalization.characters,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
                   decoration: InputDecoration(
                     labelText: tr('plate'),
                     border: OutlineInputBorder(
@@ -434,6 +566,7 @@ class _CustomerViewState extends State<CustomerView> {
                 TextField(
                   controller: noteCtrl,
                   maxLines: 2,
+                  scrollPadding: const EdgeInsets.only(bottom: 160),
                   decoration: InputDecoration(
                     labelText: 'Müşteri Notu (İsteğe bağlı)',
                     border: OutlineInputBorder(
@@ -725,6 +858,7 @@ class _CustomerViewState extends State<CustomerView> {
                     ? Map<String, dynamic>.from(order['vehicles'] as Map)
                     : <String, dynamic>{};
                 final status = (order['status'] ?? '').toString();
+                final completed = status == 'completed';
                 final detail = order['scheduled_time'] != null
                     ? '🕒 ${order['scheduled_time']}'
                     : status == 'washing'
@@ -734,26 +868,122 @@ class _CustomerViewState extends State<CustomerView> {
                     : status == 'pending'
                     ? 'Onay Bekliyor'
                     : 'Bekliyor';
-                return ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '🏪 ${wash['name'] ?? ''}',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+                String timestamp(String? value) {
+                  final date = DateTime.tryParse(value ?? '')?.toLocal();
+                  if (date == null) return '—';
+                  return '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+                }
+
+                final payment = order['payment_method'] == 'card'
+                    ? 'Kart'
+                    : order['payment_method'] == 'credit'
+                    ? 'Veresiye'
+                    : 'Nakit';
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  color: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: const BorderSide(color: Color(0xFFD8E5F0)),
                   ),
-                  subtitle: Text('${vehicle['plate_number'] ?? '—'} • $detail'),
-                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
-                  onTap: wash['id'] == null
-                      ? null
-                      : () => Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => WashDetailView(
-                              lang: widget.lang,
-                              wash: wash,
-                              initialTab: 2,
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '🏪 ${wash['name'] ?? ''}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF0F2C59),
+                                ),
+                              ),
                             ),
-                          ),
+                            if (completed)
+                              IconButton(
+                                visualDensity: VisualDensity.compact,
+                                tooltip: 'Kapat',
+                                onPressed: () => setState(() {
+                                  _dismissedOrderIds.add(
+                                    order['id'].toString(),
+                                  );
+                                  activeOrders.removeWhere(
+                                    (item) =>
+                                        item['id'].toString() ==
+                                        order['id'].toString(),
+                                  );
+                                }),
+                                icon: const Icon(Icons.close, size: 18),
+                              ),
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              tooltip: 'Ara',
+                              onPressed:
+                                  (wash['contact_phone'] ?? '')
+                                      .toString()
+                                      .trim()
+                                      .isEmpty
+                                  ? null
+                                  : () => launchUrl(
+                                      Uri(
+                                        scheme: 'tel',
+                                        path: wash['contact_phone'].toString(),
+                                      ),
+                                    ),
+                              icon: const Icon(
+                                Icons.call_outlined,
+                                color: Colors.green,
+                                size: 20,
+                              ),
+                            ),
+                          ],
                         ),
+                        Text(
+                          '${vehicle['plate_number'] ?? '—'} • ${vehicle['car_model'] ?? '—'} • ${order['selected_service'] ?? '—'}',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          '${order['total_price'] ?? 0} TRY • $payment • $detail',
+                          style: const TextStyle(color: Colors.blueGrey),
+                        ),
+                        Text(
+                          'Saatler: Bekliyor ${timestamp(order['waiting_at']?.toString())} · '
+                          'Yıkama ${timestamp(order['started_at']?.toString())} · '
+                          'Hazır ${timestamp(order['ready_at']?.toString())} · '
+                          'Teslim ${timestamp(order['completed_at']?.toString())}',
+                          style: const TextStyle(fontSize: 11.5),
+                        ),
+                        if (completed) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              const Text('Değerlendir:'),
+                              for (var star = 1; star <= 5; star++)
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(
+                                    minWidth: 30,
+                                    minHeight: 30,
+                                  ),
+                                  onPressed: () => _rateHomeOrder(order, star),
+                                  icon: Icon(
+                                    Icons.star,
+                                    size: 20,
+                                    color: Colors.amber.shade700,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
                 );
               },
             ),
@@ -776,15 +1006,18 @@ class _CustomerViewState extends State<CustomerView> {
           longitude is num &&
           _d(latitude.toDouble(), longitude.toDouble()) <= 25.0;
     }).toList();
-    if (hasLocation) {
-      double distanceForWash(Map<String, dynamic> wash) {
-        final latitude = wash['lat'], longitude = wash['lng'];
-        if (latitude is! num || longitude is! num) return double.infinity;
-        return _d(latitude.toDouble(), longitude.toDouble());
-      }
-
-      list.sort((a, b) => distanceForWash(a).compareTo(distanceForWash(b)));
+    double distanceForWash(Map<String, dynamic> wash) {
+      final latitude = wash['lat'], longitude = wash['lng'];
+      if (latitude is! num || longitude is! num) return double.infinity;
+      return _d(latitude.toDouble(), longitude.toDouble());
     }
+
+    list.sort((a, b) {
+      final aPinned = _pinnedWashIds.contains(a['id'].toString());
+      final bPinned = _pinnedWashIds.contains(b['id'].toString());
+      if (aPinned != bPinned) return aPinned ? -1 : 1;
+      return distanceForWash(a).compareTo(distanceForWash(b));
+    });
 
     return Scaffold(
       appBar: AppBar(
@@ -1014,6 +1247,12 @@ class _CustomerViewState extends State<CustomerView> {
                           ? _d(wLat, wLng).toStringAsFixed(1)
                           : null;
                       final hrs = (w['working_hours'] ?? '').toString();
+                      final washId = w['id'].toString();
+                      final pinned = _pinnedWashIds.contains(washId);
+                      final offer = _washOffers[washId];
+                      final contactPhone = (w['contact_phone'] ?? '')
+                          .toString()
+                          .trim();
                       return InkWell(
                         onTap: () => Navigator.push(
                           context,
@@ -1071,14 +1310,59 @@ class _CustomerViewState extends State<CustomerView> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Text(
-                                      w['name'] ?? '',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                        color: Color(0xFF0F2C59),
-                                      ),
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            w['name'] ?? '',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 16,
+                                              color: Color(0xFF0F2C59),
+                                            ),
+                                          ),
+                                        ),
+                                        IconButton(
+                                          tooltip: pinned
+                                              ? 'Sabitlemeyi kaldır'
+                                              : 'Sabitle',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: () =>
+                                              _togglePinnedWash(washId),
+                                          icon: Icon(
+                                            pinned
+                                                ? Icons.push_pin
+                                                : Icons.push_pin_outlined,
+                                            color: pinned
+                                                ? const Color(0xFF293B8F)
+                                                : Colors.blueGrey,
+                                          ),
+                                        ),
+                                      ],
                                     ),
+                                    if (pinned)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 3,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFE9ECFF),
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                        ),
+                                        child: const Text(
+                                          '📌 Sabitlendi',
+                                          style: TextStyle(
+                                            color: Color(0xFF293B8F),
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
                                     const SizedBox(height: 4),
                                     Row(
                                       children: [
@@ -1173,38 +1457,85 @@ class _CustomerViewState extends State<CustomerView> {
                                         color: Colors.blueGrey,
                                       ),
                                     ),
+                                    if (offer != null)
+                                      Container(
+                                        width: double.infinity,
+                                        margin: const EdgeInsets.only(top: 7),
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          gradient: const LinearGradient(
+                                            colors: [
+                                              Color(0xFFFFF3D6),
+                                              Color(0xFFFFFAEE),
+                                            ],
+                                          ),
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          border: Border.all(
+                                            color: const Color(0xFFFFD773),
+                                          ),
+                                        ),
+                                        child: Text(
+                                          '🎉 ${offer['title'] ?? ''} • ${offer['body'] ?? ''}',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFF7A4B00),
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 12,
+                                          ),
+                                        ),
+                                      ),
                                   ],
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              if (wLat != null && wLng != null)
+                              if (wLat != null || contactPhone.isNotEmpty)
                                 Column(
                                   children: [
-                                    InkWell(
-                                      onTap: () => launchUrl(
-                                        WaHelper.mapsUri(wLat, wLng),
-                                        mode: LaunchMode.externalApplication,
-                                      ),
-                                      borderRadius: BorderRadius.circular(30),
-                                      child: Container(
-                                        padding: const EdgeInsets.all(11),
-                                        decoration: const BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          color: Color(0xFF00A8E8),
+                                    Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          tooltip: 'Harita',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed:
+                                              wLat == null || wLng == null
+                                              ? null
+                                              : () => launchUrl(
+                                                  WaHelper.mapsUri(wLat, wLng),
+                                                  mode: LaunchMode
+                                                      .externalApplication,
+                                                ),
+                                          icon: const Icon(
+                                            Icons.map_outlined,
+                                            color: Color(0xFF00A8E8),
+                                          ),
                                         ),
-                                        child: const Icon(
-                                          Icons.map_outlined,
-                                          color: Colors.white,
-                                          size: 22,
+                                        IconButton(
+                                          tooltip: 'Ara',
+                                          visualDensity: VisualDensity.compact,
+                                          onPressed: contactPhone.isEmpty
+                                              ? null
+                                              : () => launchUrl(
+                                                  Uri(
+                                                    scheme: 'tel',
+                                                    path: contactPhone,
+                                                  ),
+                                                ),
+                                          icon: const Icon(
+                                            Icons.call_outlined,
+                                            color: Colors.green,
+                                          ),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      tr('map_btn'),
+                                    const Text(
+                                      'Harita  •  Ara',
                                       style: const TextStyle(
-                                        fontSize: 11,
-                                        color: Color(0xFF00A8E8),
+                                        fontSize: 10,
+                                        color: Colors.blueGrey,
                                         fontWeight: FontWeight.bold,
                                       ),
                                     ),

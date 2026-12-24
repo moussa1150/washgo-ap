@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -21,7 +22,11 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   final db = Supabase.instance.client;
   final loyaltyCtrl = TextEditingController(),
       hoursCtrl = TextEditingController(),
-      loyaltyWashesCtrl = TextEditingController(text: '5');
+      loyaltyWashesCtrl = TextEditingController(text: '5'),
+      shopNameCtrl = TextEditingController(),
+      contactPhoneCtrl = TextEditingController(),
+      addressCtrl = TextEditingController();
+  double? shopLat, shopLng;
   bool isBusy = false, autoAccept = false, isOpen = true, saving = false;
   bool loadingSettings = true;
   String? settingsError;
@@ -48,6 +53,9 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
     loyaltyCtrl.dispose();
     hoursCtrl.dispose();
     loyaltyWashesCtrl.dispose();
+    shopNameCtrl.dispose();
+    contactPhoneCtrl.dispose();
+    addressCtrl.dispose();
     super.dispose();
   }
 
@@ -170,7 +178,7 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
       final res = await db
           .from('car_washes')
           .select(
-            'services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, loyalty_target, working_hours',
+            'name, address, contact_phone, lat, lng, services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, loyalty_target, working_hours',
           )
           .eq('id', widget.washId)
           .maybeSingle();
@@ -189,6 +197,11 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
         loyaltyCtrl.text = (res['loyalty_offer'] ?? '').toString();
         loyaltyWashesCtrl.text = (res['loyalty_target'] ?? 5).toString();
         hoursCtrl.text = (res['working_hours'] ?? '').toString();
+        shopNameCtrl.text = (res['name'] ?? '').toString();
+        contactPhoneCtrl.text = (res['contact_phone'] ?? '').toString();
+        addressCtrl.text = (res['address'] ?? '').toString();
+        shopLat = (res['lat'] as num?)?.toDouble();
+        shopLng = (res['lng'] as num?)?.toDouble();
         services = raw is List
             ? raw.whereType<Map>().map(Map<String, dynamic>.from).toList()
             : [];
@@ -201,6 +214,33 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
         settingsError = error.toString();
         loadingSettings = false;
       });
+    }
+  }
+
+  Future<void> _getShopLocation() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) {
+        throw StateError('Konum servisleri kapalı.');
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        throw StateError('Konum izni verilmedi.');
+      }
+      final position = await Geolocator.getCurrentPosition();
+      if (!mounted) return;
+      setState(() {
+        shopLat = position.latitude;
+        shopLng = position.longitude;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+      );
     }
   }
 
@@ -305,6 +345,11 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
       await db
           .from('car_washes')
           .update({
+            'name': shopNameCtrl.text.trim(),
+            'contact_phone': contactPhoneCtrl.text.trim(),
+            'address': addressCtrl.text.trim(),
+            'lat': shopLat,
+            'lng': shopLng,
             'is_open': isOpen,
             'working_hours': hoursCtrl.text.trim(),
             'staff_perms': perms,
@@ -361,63 +406,111 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   }
 
   void _showAppGuide() {
-    final guides = {
-      'ar': {
-        't': '📖 دليل ميزات تطبيق WashGo',
-        'b':
-            '• 🚗 تسجيل سيارة: سجّل السيارات الحاضرة برقم اللوحة أو الهاتف، وسيتم حفظ بيانات الزبون ومنحه نقطة ولاء تلقائياً.\n\n'
-            '• 📋 الطلبات والمواعيد: استقبل حجوزات الزبائن في تبويب المواعيد؛ وعند حضور السيارة اضغط "بدء الغسيل" لتنتقل أوتوماتيكياً للطلبات النشطة.\n\n'
-            '• 📸 توثيق الصور: التقط صوراً للسيارة قبل الغسيل وبعده لحفظها في سجل الطلب.\n\n'
-            '• 💰 النقود والتقارير: راقب إجمالي الغلة اليومية والأسبوعية والشهرية، وأغلق حساب اليوم بضغطة زر.\n\n'
-            '• 📢 العروض والشكاوى: أرسل عروضاً ترويجية فورية لزبائن مغسلتك، وتابع شكاوى الزبائن.\n\n'
-            '• 🔐 صلاحيات العمال و QR: حدد رمز دخول خاص للعمال، واطبع كود QR لتعليقه عند الكاشير ليجمع الزبائن نقاط الولاء.',
-      },
-      'tr': {
-        't': '📖 WashGo Uygulama Özellikleri Rehberi',
-        'b':
-            '• 🚗 Araç Kayıt: Gelen araçları plaka veya telefonla kaydedin; müşteri bilgileri ve sadakat puanı otomatik eklenir.\n\n'
-            '• 📋 Randevular ve Aktif Siparişler: Online randevuları onaylayın; araç geldiğinde "Yıkamayı Başlat" butonuna basarak aktif siparişlere aktarın.\n\n'
-            '• 📸 Fotoğraf Kaydı: Yıkama öncesi ve sonrası araç fotoğraflarını çekerek sipariş kaydına ekleyin.\n\n'
-            '• 💰 Kasa ve Raporlar: Günlük, haftalık ve aylık cironuzu takip edin, gün sonu kasa kapanışı yapın.\n\n'
-            '• 📢 Kampanyalar ve Şikayetler: Müşterilerinize anlık kampanya bildirimi gönderin ve geri bildirimleri yönetin.\n\n'
-            '• 🔐 Personel Yetkileri ve QR: Personel için ayrı giriş şifresi belirleyin; kasa yanına asmak için QR kodunuzu yazdırın.',
-      },
-      'en': {
-        't': '📖 WashGo App Features Guide',
-        'b':
-            '• 🚗 Register Car: Register walk-in cars by plate or phone; customer details and loyalty points are saved automatically.\n\n'
-            '• 📋 Appointments & Active Orders: Manage scheduled bookings and move them automatically to active orders when starting wash.\n\n'
-            '• 📸 Before & After Photos: Capture car photos before and after washing.\n\n'
-            '• 💰 Cash & Reports: Track daily, weekly, and monthly revenue.\n\n'
-            '• 📢 Offers & Complaints: Send promotional alerts and resolve customer feedback.\n\n'
-            '• 🔐 Staff PIN & Shop QR: Set staff permissions and display your shop QR code at the cashier.',
-      },
-      'fr': {
-        't': '📖 Guide des fonctionnalités WashGo',
-        'b':
-            '• 🚗 Enregistrer un véhicule : Enregistrez les clients par plaque ou téléphone avec cumul automatique des points.\n\n'
-            '• 📋 Rendez-vous et Commandes : Gérez les réservations et transférez-les automatiquement au lavage à l\'arrivée.\n\n'
-            '• 📸 Photos Avant/Après : Prenez des photos du véhicule.\n\n'
-            '• 💰 Caisse et Rapports : Suivez vos recettes quotidiennes et mensuelles.\n\n'
-            '• 📢 Offres et Réclamations : Envoyez des promotions et gérez les retours.\n\n'
-            '• 🔐 Code Staff & QR Code : Définissez les accès employés et affichez votre QR Code en caisse.',
-      },
-    };
-    final g = guides[widget.lang] ?? guides['en']!;
+    String localize(String ar, String tr) => widget.lang == 'ar' ? ar : tr;
+    final title = localize(
+      'دليل الاستخدام التفصيلي — من أصغر ميزة إلى أكبر وحدة',
+      'Detaylı Kullanım Rehberi — Küçükten Büyüğe Tüm Özellikler',
+    );
+    final topics = [
+      (
+        Icons.directions_car,
+        localize(
+          'تسجيل السيارة والاقتراحات',
+          'Araç kaydı ve marka/model önerileri',
+        ),
+        localize(
+          'أدخل اللوحة أو الهاتف لاسترجاع بيانات العميل والسيارة. اختر الماركة والموديل من الاقتراحات أو اكتبها يدوياً، ثم أضف الملاحظات ونوع السيارة والخدمة.',
+          'Plaka veya telefonla kayıtlı araç ve müşteri bilgilerini bulun. Marka ve model önerilerinden seçim yapın ya da elle yazın; not, araç tipi ve hizmeti belirleyin.',
+        ),
+      ),
+      (
+        Icons.view_kanban,
+        localize('لوحة الغسيل والمؤقتات', 'Yıkama panosu ve sayaçlar'),
+        localize(
+          'تُظهر لوحة الطلبات الانتظار والغسيل والجاهز معاً. ابدأ الغسيل لتشغيل المؤقت، ثم انقل السيارة إلى جاهز؛ يتوقف تأثير الحركة عند الجاهزية.',
+          'Sipariş panosu Bekliyor ve Yıkanıyor/Hazır sütunlarını birlikte gösterir. Yıkamayı başlatınca süre görünür; Hazır yapıldığında hareketli vurgu durur.',
+        ),
+      ),
+      (
+        Icons.calendar_month,
+        localize('المواعيد ورابط المتابعة', 'Randevular ve takip bağlantısı'),
+        localize(
+          'راجع المواعيد ووافق عليها أو ارفضها. أرسل رابط واتساب لمتابعة الحالة، واستخدم صور قبل الغسيل وبعده. تنبهك إشعارات التطبيق عند وصول المواعيد وتغيّر الحالة.',
+          'Randevuları onaylayın veya reddedin. Durum takibi için WhatsApp bağlantısı gönderin, yıkama öncesi/sonrası fotoğraf ekleyin. Yeni randevu ve durumlarda bildirim alın.',
+        ),
+      ),
+      (
+        Icons.stars,
+        localize('نظام الولاء والمكافآت', 'Sadakat sistemi ve ödüller'),
+        localize(
+          'تُسجّل الزيارات المؤهلة وتُعرض نقاط الولاء والتقدم نحو الغسلة المجانية للعميل. راجع العرض والعدد المطلوب من الإعدادات.',
+          'Uygun yıkamalar sadakat ilerlemesine eklenir ve müşteriye gösterilir. Ücretsiz yıkama hedefini ve kampanya metnini Ayarlar bölümünden yönetin.',
+        ),
+      ),
+      (
+        Icons.account_balance_wallet,
+        localize(
+          'النقد والمصروفات والديون والتاريخ',
+          'Kasa, gider, borç ve müşteri geçmişi',
+        ),
+        localize(
+          'تابع إيرادات النقد والبطاقة، أضف المصروفات، وحصّل الديون لتحديث الكاش. تقارير الطلبات تعرض اللوحة والعميل والخدمة والسعر وطريقة الدفع وأوقات المراحل.',
+          'Nakit/kart gelirini izleyin, gider ekleyin ve tahsilat yaparak kasayı güncelleyin. Raporlarda plaka, müşteri, hizmet, tutar, ödeme ve aşama saatlerini görüntüleyin.',
+        ),
+      ),
+      (
+        Icons.campaign,
+        localize('العروض للعملاء', 'Müşterilere kampanya gönderimi'),
+        localize(
+          'أنشئ عرضاً بعنوان ونص واضحين ثم أرسله لعملاء المغسلة. راجع اللوحة والهاتف لتحديد العملاء وإرسال رسالة واتساب مباشرة.',
+          'Başlık ve açıklamayla kampanya oluşturun. Müşterileri plaka, ad ve telefonla bulun; WhatsApp ile doğrudan paylaşın.',
+        ),
+      ),
+      (
+        Icons.store,
+        localize(
+          'ملف المتجر وQR والموظفون والعمل دون اتصال',
+          'Dükkan profili, QR, personel ve çevrimdışı çalışma',
+        ),
+        localize(
+          'حدّث الاسم والهاتف والعنوان وموقع GPS. اعرض QR للمتجر، غيّر PIN الموظفين وصلاحياتهم، واستفد من المزامنة عند عودة الاتصال.',
+          'Dükkan adı, telefonu, adresi ve GPS konumunu güncelleyin. QR kodunu gösterin, personel PIN/yetkilerini düzenleyin; bağlantı gelince çevrimdışı kayıtlar eşitlenir.',
+        ),
+      ),
+    ];
     showDialog(
       context: context,
       builder: (dCtx) => AlertDialog(
-        title: Text(
-          g['t']!,
-          style: const TextStyle(
-            fontWeight: FontWeight.bold,
-            color: Color(0xFF0F2C59),
-          ),
-        ),
-        content: SingleChildScrollView(
-          child: Text(
-            g['b']!,
-            style: const TextStyle(height: 1.5, fontSize: 14),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: 520,
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                for (final (icon, heading, body) in topics)
+                  Card(
+                    color: const Color(0xFFF5F7FF),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      side: const BorderSide(color: Color(0xFFDCE3FF)),
+                    ),
+                    child: ExpansionTile(
+                      leading: CircleAvatar(
+                        backgroundColor: const Color(0xFFE2E8FF),
+                        child: Icon(icon, color: const Color(0xFF293B8F)),
+                      ),
+                      title: Text(
+                        heading,
+                        style: const TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+                      children: [
+                        Text(body, style: const TextStyle(height: 1.5)),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
         actions: [
@@ -520,6 +613,90 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
                           ),
                         ),
                       ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF0F3FF),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: const Color(0xFFCBD3FF)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: Color(0xFFDCE3FF),
+                      child: Icon(Icons.storefront, color: Color(0xFF293B8F)),
+                    ),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'Dükkan Bilgilerini Düzenle',
+                        style: TextStyle(
+                          color: Color(0xFF18295F),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: shopNameCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Dükkan Adı',
+                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: contactPhoneCtrl,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'İletişim Telefonu',
+                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: addressCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Adres ve Konum',
+                    border: OutlineInputBorder(),
+                    filled: true,
+                    fillColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _getShopLocation,
+                  icon: const Icon(Icons.my_location),
+                  label: Text(
+                    shopLat != null && shopLng != null
+                        ? 'Mevcut Konumu Güncelle (GPS)'
+                        : 'Mevcut Konumu Al (GPS)',
+                  ),
+                ),
+                if (shopLat != null && shopLng != null)
+                  Text(
+                    'GPS: ${shopLat!.toStringAsFixed(5)}, ${shopLng!.toStringAsFixed(5)}',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFF293B8F),
+                      fontSize: 12,
                     ),
                   ),
               ],

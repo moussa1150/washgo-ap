@@ -511,19 +511,21 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
 
   @override
   Widget build(BuildContext context) {
-    final brandLabel = widget.lang == 'tr' ? 'Araç Markası' : 'Car brand';
-    final modelLabel = widget.lang == 'tr' ? 'Araç Modeli' : 'Car model';
+    const brandLabel = 'Marka';
+    const modelLabel = 'Model';
     return Row(
       children: [
         Expanded(
           child: Autocomplete<String>(
+            optionsViewOpenDirection: OptionsViewOpenDirection.up,
             initialValue: TextEditingValue(text: brand),
             optionsBuilder: (value) {
               final query = value.text.trim().toLowerCase();
-              if (query.isEmpty) return const Iterable<String>.empty();
-              return carModels.keys.where(
-                (name) => name.toLowerCase().startsWith(query),
-              );
+              return query.isEmpty
+                  ? carModels.keys
+                  : carModels.keys.where(
+                      (name) => name.toLowerCase().startsWith(query),
+                    );
             },
             onSelected: (value) {
               setState(() {
@@ -538,6 +540,7 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
               return TextField(
                 controller: controller,
                 focusNode: focusNode,
+                scrollPadding: const EdgeInsets.only(bottom: 160),
                 textCapitalization: TextCapitalization.words,
                 onChanged: (value) {
                   brand = value.trim();
@@ -546,6 +549,14 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
                 decoration: InputDecoration(
                   labelText: brandLabel,
                   prefixIcon: const Icon(Icons.directions_car),
+                  suffixIcon: IconButton(
+                    tooltip: 'Markaları göster',
+                    icon: const Icon(Icons.arrow_drop_down),
+                    onPressed: () {
+                      controller.clear();
+                      focusNode.requestFocus();
+                    },
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -557,6 +568,7 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
         const SizedBox(width: 8),
         Expanded(
           child: Autocomplete<String>(
+            optionsViewOpenDirection: OptionsViewOpenDirection.up,
             focusNode: _modelFocus,
             initialValue: TextEditingValue(text: model),
             optionsBuilder: (value) {
@@ -578,6 +590,7 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
               return TextField(
                 controller: controller,
                 focusNode: focusNode,
+                scrollPadding: const EdgeInsets.only(bottom: 160),
                 textCapitalization: TextCapitalization.words,
                 onChanged: (value) {
                   model = value;
@@ -586,6 +599,14 @@ class _CarBrandModelFieldsState extends State<CarBrandModelFields> {
                 decoration: InputDecoration(
                   labelText: modelLabel,
                   prefixIcon: const Icon(Icons.car_repair),
+                  suffixIcon: IconButton(
+                    tooltip: 'Modelleri göster',
+                    icon: const Icon(Icons.arrow_drop_down),
+                    onPressed: () {
+                      controller.clear();
+                      focusNode.requestFocus();
+                    },
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
