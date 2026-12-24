@@ -7,6 +7,7 @@ import 'lang.dart';
 import 'wash_track_tab.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
+import 'order_stage_timeline.dart';
 
 class WashDetailView extends StatefulWidget {
   final String lang;
@@ -508,7 +509,7 @@ class _WashDetailViewState extends State<WashDetailView> {
       future: db
           .from('orders')
           .select(
-            '*, vehicles!inner(plate_number, car_model), users!orders_customer_id_fkey!inner(phone)',
+            '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone)',
           )
           .eq('car_wash_id', widget.wash['id'])
           .order('created_at', ascending: false),
@@ -521,8 +522,12 @@ class _WashDetailViewState extends State<WashDetailView> {
         final list = all
             .where(
               (o) =>
-                  (fullPh.isNotEmpty && o['users']?['phone'] == fullPh) ||
-                  (pl.isNotEmpty && o['vehicles']?['plate_number'] == pl),
+                  (fullPh.isNotEmpty &&
+                      (o['users']?['phone'] ?? o['customer_phone']) ==
+                          fullPh) ||
+                  (pl.isNotEmpty &&
+                      (o['vehicles']?['plate_number'] ?? o['plate_number']) ==
+                          pl),
             )
             .toList();
         if (list.isEmpty) {
@@ -538,9 +543,13 @@ class _WashDetailViewState extends State<WashDetailView> {
           itemCount: list.length,
           itemBuilder: (ctx, i) {
             final o = list[i], v = o['vehicles'] ?? {};
+            final plate = (v['plate_number'] ?? o['plate_number'] ?? '')
+                .toString();
             final st = (o['status'] ?? 'pending').toString();
             final stLabel = st == 'confirmed'
                 ? tr('st_confirmed')
+                : st == 'waiting'
+                ? tr('st_waiting')
                 : st == 'washing'
                 ? tr('st_washing')
                 : st == 'ready'
@@ -571,11 +580,15 @@ class _WashDetailViewState extends State<WashDetailView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          '${v['plate_number'] ?? ''} • ${o['selected_service'] ?? ''}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFF0F2C59),
+                        Expanded(
+                          child: Text(
+                            '${plate.isEmpty ? '—' : plate} • ${o['selected_service'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF0F2C59),
+                            ),
                           ),
                         ),
                         Text(
@@ -606,6 +619,18 @@ class _WashDetailViewState extends State<WashDetailView> {
                         color: stColor,
                       ),
                     ),
+                    OrderStageTimeline(order: o, lang: widget.lang),
+                    if (o['loyalty_reward_applied'] == true)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          tr('loyalty_reward_used'),
+                          style: const TextStyle(
+                            color: Colors.green,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
                     if (st == 'rejected' &&
                         (o['reject_reason'] ?? '').toString().isNotEmpty)
                       Padding(

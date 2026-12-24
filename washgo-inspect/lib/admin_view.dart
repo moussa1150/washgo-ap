@@ -38,7 +38,31 @@ class _AdminViewState extends State<AdminView> {
       'admin-console',
       body: {'action': 'list'},
     );
-    return Map<String, dynamic>.from(response.data as Map);
+    final data = Map<String, dynamic>.from(response.data as Map);
+    for (final key in ['washes', 'orders', 'complaints']) {
+      data[key] = _readRows(data, key);
+    }
+    final usersCount = int.tryParse((data['users_cnt'] ?? '').toString());
+    if (usersCount == null) {
+      throw const FormatException(
+        'Admin response field "users_cnt" is not an integer.',
+      );
+    }
+    data['users_cnt'] = usersCount;
+    return data;
+  }
+
+  List<Map<String, dynamic>> _readRows(Map<String, dynamic> data, String key) {
+    final value = data[key];
+    if (value is! List) {
+      throw FormatException('Admin response field "$key" is not a list.');
+    }
+    if (value.any((row) => row is! Map)) {
+      throw FormatException(
+        'Admin response field "$key" contains an invalid row.',
+      );
+    }
+    return value.map((row) => Map<String, dynamic>.from(row as Map)).toList();
   }
 
   Future<void> _extendSub(String id, int days) async {
@@ -122,8 +146,9 @@ class _AdminViewState extends State<AdminView> {
     }
   }
 
-  Widget _statBox(String label, String val, Color c) {
-    return Expanded(
+  Widget _statBox(String label, String val, Color c, double width) {
+    return SizedBox(
+      width: width,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         decoration: BoxDecoration(
@@ -165,6 +190,8 @@ class _AdminViewState extends State<AdminView> {
             'Administration',
             'Admin Dashboard',
           ),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
         actions: [
           IconButton(
@@ -198,9 +225,15 @@ class _AdminViewState extends State<AdminView> {
           if (!s.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
-          final washes = s.data!['washes'] as List<Map<String, dynamic>>;
-          final orders = s.data!['orders'] as List<Map<String, dynamic>>;
-          final usersCnt = s.data!['users_cnt'] as int;
+          final data = s.data!;
+          final washes = _readRows(data, 'washes');
+          final orders = _readRows(data, 'orders');
+          final complaints = _readRows(data, 'complaints');
+          final usersCnt = data['users_cnt'] as int;
+          final washNames = {
+            for (final wash in washes)
+              wash['id'].toString(): (wash['name'] ?? '').toString(),
+          };
 
           final activeCount = washes
               .where(
@@ -231,42 +264,50 @@ class _AdminViewState extends State<AdminView> {
           return ListView(
             padding: const EdgeInsets.all(14),
             children: [
-              Row(
-                children: [
-                  _statBox(
-                    _txt(
-                      'مغاسل نشطة',
-                      'Aktif Dükkan',
-                      'Actifs',
-                      'Active Shops',
-                    ),
-                    '$activeCount',
-                    const Color(0xFF0F2C59),
-                  ),
-                  const SizedBox(width: 8),
-                  _statBox(
-                    _txt(
-                      'بانتظار التفعيل',
-                      'Onay Bekleyen',
-                      'En attente',
-                      'Pending',
-                    ),
-                    '$pendingCount',
-                    Colors.orange.shade800,
-                  ),
-                  const SizedBox(width: 8),
-                  _statBox(
-                    _txt('الطلبات', 'Siparişler', 'Commandes', 'Orders'),
-                    '${completedOrders.length}',
-                    const Color(0xFF00A8E8),
-                  ),
-                  const SizedBox(width: 8),
-                  _statBox(
-                    _txt('الزبائن', 'Müşteriler', 'Clients', 'Users'),
-                    '$usersCnt',
-                    Colors.teal.shade700,
-                  ),
-                ],
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final statWidth = (constraints.maxWidth - 8) / 2;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _statBox(
+                        _txt(
+                          'مغاسل نشطة',
+                          'Aktif Dükkan',
+                          'Actifs',
+                          'Active Shops',
+                        ),
+                        '$activeCount',
+                        const Color(0xFF0F2C59),
+                        statWidth,
+                      ),
+                      _statBox(
+                        _txt(
+                          'بانتظار التفعيل',
+                          'Onay Bekleyen',
+                          'En attente',
+                          'Pending',
+                        ),
+                        '$pendingCount',
+                        Colors.orange.shade800,
+                        statWidth,
+                      ),
+                      _statBox(
+                        _txt('الطلبات', 'Siparişler', 'Commandes', 'Orders'),
+                        '${completedOrders.length}',
+                        const Color(0xFF00A8E8),
+                        statWidth,
+                      ),
+                      _statBox(
+                        _txt('الزبائن', 'Müşteriler', 'Clients', 'Users'),
+                        '$usersCnt',
+                        Colors.teal.shade700,
+                        statWidth,
+                      ),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextField(
@@ -577,6 +618,58 @@ class _AdminViewState extends State<AdminView> {
                   ),
                 );
               }),
+              const SizedBox(height: 8),
+              Text(
+                _txt('الشكاوى', 'Şikayetler', 'Réclamations', 'Complaints'),
+                style: const TextStyle(
+                  color: Color(0xFF0F2C59),
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              if (complaints.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(
+                    _txt(
+                      'لا توجد شكاوى',
+                      'Şikayet bulunmuyor',
+                      'Aucune réclamation',
+                      'No complaints',
+                    ),
+                  ),
+                )
+              else
+                ...complaints.map((complaint) {
+                  final created = DateTime.tryParse(
+                    (complaint['created_at'] ?? '').toString(),
+                  )?.toLocal();
+                  final createdText = created == null
+                      ? ''
+                      : '${created.day.toString().padLeft(2, '0')}.'
+                            '${created.month.toString().padLeft(2, '0')}.'
+                            '${created.year} '
+                            '${created.hour.toString().padLeft(2, '0')}:'
+                            '${created.minute.toString().padLeft(2, '0')}';
+                  return Card(
+                    child: ListTile(
+                      leading: const Icon(
+                        Icons.report_problem_outlined,
+                        color: Colors.orange,
+                      ),
+                      title: Text(
+                        '${washNames[complaint['car_wash_id']?.toString()] ?? ''} • ${complaint['complaint_type'] ?? ''}',
+                      ),
+                      subtitle: Text(
+                        [
+                          (complaint['description'] ?? '').toString(),
+                          createdText,
+                        ].where((part) => part.isNotEmpty).join('\n'),
+                      ),
+                      isThreeLine: true,
+                    ),
+                  );
+                }),
             ],
           );
         },

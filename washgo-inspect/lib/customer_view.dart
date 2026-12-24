@@ -24,7 +24,7 @@ class _CustomerViewState extends State<CustomerView> {
   final searchCtrl = TextEditingController();
   double? userLat, userLng;
   double lastPrice = 0;
-  int myPoints = 0;
+  int myPoints = 0, lastLoyaltyRequired = 5;
   bool loading = true;
   String? lastWashId, lastWashName, lastSrvName, lastCarType, lastLoyaltyText;
   String savedPhone = '', savedPlate = '', savedName = '', savedModel = '';
@@ -78,7 +78,7 @@ class _CustomerViewState extends State<CustomerView> {
       final res = await db
           .from('car_washes')
           .select(
-            'id, name, address, rating, rating_count, lat, lng, is_open, working_hours, logo_url, loyalty_offer, services_json, auto_accept_orders, is_busy',
+            'id, name, address, rating, rating_count, lat, lng, is_open, working_hours, logo_url, loyalty_offer, loyalty_target, services_json, auto_accept_orders, is_busy',
           )
           .eq('subscription_status', 'active')
           .eq('is_approved', true);
@@ -86,7 +86,10 @@ class _CustomerViewState extends State<CustomerView> {
       for (final wash in washesList) {
         if (wash['logo_url'] == null) continue;
         try {
-          wash['logo_url'] = await WashgoStorage.signedUrl(db, wash['logo_url']);
+          wash['logo_url'] = await WashgoStorage.signedUrl(
+            db,
+            wash['logo_url'],
+          );
         } catch (_) {
           wash['logo_url'] = null;
         }
@@ -99,6 +102,8 @@ class _CustomerViewState extends State<CustomerView> {
             .toList();
         if (lw.isNotEmpty) {
           lastLoyaltyText = (lw.first['loyalty_offer'] ?? '').toString().trim();
+          lastLoyaltyRequired =
+              (lw.first['loyalty_target'] as num?)?.toInt() ?? 5;
         }
       }
       if (mounted) {
@@ -120,6 +125,8 @@ class _CustomerViewState extends State<CustomerView> {
             for (final wash in allWashes) {
               if (wash['id'].toString() == lastWashId) {
                 lastLoyaltyText = (wash['loyalty_offer'] ?? '').toString();
+                lastLoyaltyRequired =
+                    (wash['loyalty_target'] as num?)?.toInt() ?? 5;
                 break;
               }
             }
@@ -602,9 +609,7 @@ class _CustomerViewState extends State<CustomerView> {
       body: Column(
         children: [
           OfflineSyncBanner(lang: widget.lang),
-          if (savedPhone.isNotEmpty &&
-              lastLoyaltyText != null &&
-              lastLoyaltyText!.isNotEmpty)
+          if (savedPhone.isNotEmpty && lastWashId != null)
             Container(
               margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
               padding: const EdgeInsets.all(12),
@@ -619,11 +624,15 @@ class _CustomerViewState extends State<CustomerView> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        '⭐ ${tr('loyalty_title')}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF0F2C59),
+                      Expanded(
+                        child: Text(
+                          '⭐ ${tr('loyalty_title')}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF0F2C59),
+                          ),
                         ),
                       ),
                       Container(
@@ -636,7 +645,7 @@ class _CustomerViewState extends State<CustomerView> {
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Text(
-                          '$myPoints / 5 ${tr('points_lbl')}',
+                          '$myPoints / $lastLoyaltyRequired ${tr('points_lbl')}',
                           style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
@@ -646,17 +655,29 @@ class _CustomerViewState extends State<CustomerView> {
                       ),
                     ],
                   ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      lastLoyaltyText!,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: Colors.blueGrey,
-                        fontWeight: FontWeight.w600,
+                  if (myPoints >= lastLoyaltyRequired)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        tr('loyalty_reward_available'),
+                        style: const TextStyle(
+                          color: Colors.green,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                     ),
-                  ),
+                  if (lastLoyaltyText?.trim().isNotEmpty == true)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        lastLoyaltyText!,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.blueGrey,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

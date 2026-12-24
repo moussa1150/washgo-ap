@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'lang.dart';
+import 'order_stage_timeline.dart';
 import 'storage_helper.dart';
 
 class WashTrackTab extends StatefulWidget {
@@ -240,7 +241,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                   future: db
                       .from('orders')
                       .select(
-                        '*, vehicles!inner(plate_number, car_model), users!orders_customer_id_fkey!inner(phone)',
+                        '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone)',
                       )
                       .eq('car_wash_id', widget.washId)
                       .order('created_at', ascending: false),
@@ -257,13 +258,17 @@ class _WashTrackTabState extends State<WashTrackTab> {
                     final list = all
                         .where(
                           (o) =>
-                              (o['vehicles']?['plate_number'] ?? '')
+                              (o['vehicles']?['plate_number'] ??
+                                      o['plate_number'] ??
+                                      '')
                                   .toString()
                                   .toUpperCase()
                                   .contains(q) ||
-                              (o['users']?['phone'] ?? '').toString().contains(
-                                q,
-                              ),
+                              (o['users']?['phone'] ??
+                                      o['customer_phone'] ??
+                                      '')
+                                  .toString()
+                                  .contains(q),
                         )
                         .toList();
                     if (list.isEmpty) {
@@ -279,9 +284,14 @@ class _WashTrackTabState extends State<WashTrackTab> {
                       itemCount: list.length,
                       itemBuilder: (ctx, i) {
                         final o = list[i], v = o['vehicles'] ?? {};
+                        final plate =
+                            (v['plate_number'] ?? o['plate_number'] ?? '')
+                                .toString();
                         final st = (o['status'] ?? 'pending').toString();
                         final stLabel = st == 'confirmed'
                             ? tr('st_confirmed')
+                            : st == 'waiting'
+                            ? tr('st_waiting')
                             : st == 'washing'
                             ? tr('st_washing')
                             : st == 'ready'
@@ -302,11 +312,15 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
-                                    Text(
-                                      '${v['plate_number'] ?? ''} • ${o['selected_service'] ?? ''}',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Color(0xFF0F2C59),
+                                    Expanded(
+                                      child: Text(
+                                        '${plate.isEmpty ? '—' : plate} • ${o['selected_service'] ?? ''}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.bold,
+                                          color: Color(0xFF0F2C59),
+                                        ),
                                       ),
                                     ),
                                     Text(
@@ -318,6 +332,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                     ),
                                   ],
                                 ),
+                                OrderStageTimeline(order: o, lang: widget.lang),
                                 if (o['photo_before_url'] != null ||
                                     o['photo_after_url'] != null)
                                   Padding(
@@ -331,7 +346,9 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                                 ClipRRect(
                                                   borderRadius:
                                                       BorderRadius.circular(10),
-                                                  child: _photo(o['photo_before_url']),
+                                                  child: _photo(
+                                                    o['photo_before_url'],
+                                                  ),
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(
@@ -354,7 +371,9 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                                 ClipRRect(
                                                   borderRadius:
                                                       BorderRadius.circular(10),
-                                                  child: _photo(o['photo_after_url']),
+                                                  child: _photo(
+                                                    o['photo_after_url'],
+                                                  ),
                                                 ),
                                                 const SizedBox(height: 4),
                                                 Text(

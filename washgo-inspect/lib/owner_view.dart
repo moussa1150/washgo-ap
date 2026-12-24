@@ -12,6 +12,7 @@ import 'owner_offers.dart';
 import 'owner_complaints.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
+import 'order_stage_timeline.dart';
 
 class OwnerView extends StatefulWidget {
   final String lang, washId;
@@ -37,6 +38,8 @@ class _OwnerViewState extends State<OwnerView> {
   bool saving = false, loaded = false;
   String? loadError;
   Timer? _lookupTimer;
+  Timer? _elapsedTimer;
+  final ValueNotifier<int> _elapsedRevision = ValueNotifier(0);
   int _lookupRevision = 0;
   Map<String, dynamic>? foundCar, selectedSrv;
   List<Map<String, dynamic>> services = [];
@@ -69,12 +72,18 @@ class _OwnerViewState extends State<OwnerView> {
   void initState() {
     super.initState();
     phCtrl.addListener(_schedulePhoneLookup);
+    _elapsedTimer = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => _elapsedRevision.value++,
+    );
     _loadWash();
   }
 
   @override
   void dispose() {
     _lookupTimer?.cancel();
+    _elapsedTimer?.cancel();
+    _elapsedRevision.dispose();
     pCtrl.dispose();
     mCtrl.dispose();
     phCtrl.dispose();
@@ -145,7 +154,9 @@ class _OwnerViewState extends State<OwnerView> {
     try {
       final res = await db
           .from('vehicles')
-          .select('*, users(id, full_name, phone, loyalty_points, preferred_language, has_app)')
+          .select(
+            '*, users(id, full_name, phone, loyalty_points, preferred_language, has_app)',
+          )
           .eq('plate_number', v.trim().toUpperCase())
           .maybeSingle();
       if (revision != _lookupRevision) return;
@@ -245,20 +256,6 @@ class _OwnerViewState extends State<OwnerView> {
         },
       );
       final synced = result.synced;
-      final customerId = uid ?? result.customerId;
-      if (customerId != null && synced) {
-        final uData = await db
-            .from('users')
-            .select('loyalty_points')
-            .eq('id', customerId)
-            .maybeSingle();
-        await db
-            .from('users')
-            .update({
-              'loyalty_points': ((uData?['loyalty_points'] ?? 0) as int) + 1,
-            })
-            .eq('id', customerId);
-      }
       if (mounted) {
         final message = synced
             ? tr('booked')
@@ -362,11 +359,7 @@ class _OwnerViewState extends State<OwnerView> {
     await _runDatabaseAction(() async {
       await db
           .from('orders')
-          .update({
-            'status': 'completed',
-            'payment_method': method,
-            'completed_at': DateTime.now().toIso8601String(),
-          })
+          .update({'status': 'completed', 'payment_method': method})
           .eq('id', o['id']);
       if (mounted) setState(() {});
     });
@@ -394,20 +387,6 @@ class _OwnerViewState extends State<OwnerView> {
     if (ok != true) return;
     await _runDatabaseAction(() async {
       await db.from('orders').delete().eq('id', o['id']);
-      if (o['customer_id'] != null && o['scheduled_time'] == null) {
-        final uData = await db
-            .from('users')
-            .select('loyalty_points')
-            .eq('id', o['customer_id'])
-            .maybeSingle();
-        final pts = (uData?['loyalty_points'] ?? 0) as int;
-        if (pts > 0) {
-          await db
-              .from('users')
-              .update({'loyalty_points': pts - 1})
-              .eq('id', o['customer_id']);
-        }
-      }
       if (mounted) setState(() {});
     });
   }
@@ -441,10 +420,7 @@ class _OwnerViewState extends State<OwnerView> {
               contentType: 'image/jpeg',
             ),
           );
-        await db
-          .from('orders')
-          .update({col: fn})
-          .eq('id', orderId);
+      await db.from('orders').update({col: fn}).eq('id', orderId);
       if (mounted) {
         setState(() {});
         ScaffoldMessenger.of(context)
@@ -639,17 +615,24 @@ class _OwnerViewState extends State<OwnerView> {
     );
   }
 
-  Widget _buildOrderCard(
-    Map<String, dynamic> o, {
-    bool isAppointmentTab = false,
-  }) {
+  Widget _buildOrderCard(Map<String, dynamic> o) {
     final v = o['vehicles'] ?? {}, u = o['users'] ?? {};
+    final plate = (v['plate_number'] ?? o['plate_number'] ?? '')
+        .toString()
+        .trim();
+    final model = (v['car_model'] ?? o['car_model'] ?? '').toString().trim();
+    final customerName = (u['full_name'] ?? o['customer_name'] ?? '')
+        .toString()
+        .trim();
+    final customerPhone = (u['phone'] ?? o['customer_phone'] ?? '')
+        .toString()
+        .trim();
     final st = o['status'] ?? 'pending',
         isHome = o['order_type'] == 'home_delivery';
     final note = (o['car_notes'] ?? v['permanent_notes'] ?? '')
         .toString()
         .trim();
-    final stColor = st == 'pending'
+    final stColor = st == 'pending' || st == 'waiting'
         ? Colors.orange
         : st == 'washing'
         ? const Color(0xFF00A8E8)
@@ -686,7 +669,7 @@ class _OwnerViewState extends State<OwnerView> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  '${v['plate_number'] ?? ''}',
+                  plate.isEmpty ? '—' : plate,
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.white,
@@ -697,7 +680,7 @@ class _OwnerViewState extends State<OwnerView> {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  '${v['car_model'] ?? ''} (${o['car_type']})',
+                  '${model.isEmpty ? (widget.lang == 'tr' ? 'Araç' : 'Vehicle') : model} (${o['car_type'] ?? ''})',
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 15,
@@ -715,7 +698,7 @@ class _OwnerViewState extends State<OwnerView> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text(
-                  st.toUpperCase(),
+                  st == 'waiting' ? tr('st_waiting') : st.toUpperCase(),
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.bold,
@@ -763,10 +746,27 @@ class _OwnerViewState extends State<OwnerView> {
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              '👤 ${u['full_name'] ?? ''}  |  📞 ${u['phone'] ?? ''}',
+              '👤 ${customerName.isEmpty ? (widget.lang == 'tr' ? 'Müşteri' : 'Customer') : customerName}  |  📞 ${customerPhone.isEmpty ? '—' : customerPhone}',
               style: const TextStyle(color: Colors.blueGrey, fontSize: 13),
             ),
           ),
+          OrderStageTimeline(order: o, lang: widget.lang),
+          if (st == 'washing')
+            ValueListenableBuilder<int>(
+              valueListenable: _elapsedRevision,
+              builder: (context, _, _) => _elapsedWashLabel(o),
+            ),
+          if (o['loyalty_reward_applied'] == true)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(
+                tr('loyalty_reward_used'),
+                style: const TextStyle(
+                  color: Colors.green,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
           if (isHome)
             Row(
               children: [
@@ -799,6 +799,25 @@ class _OwnerViewState extends State<OwnerView> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              if (st == 'waiting')
+                ElevatedButton.icon(
+                  icon: const Icon(Icons.local_car_wash, size: 18),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF00A8E8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () => _runDatabaseAction(() async {
+                    await db
+                        .from('orders')
+                        .update({'status': 'washing'})
+                        .eq('id', o['id']);
+                    if (mounted) setState(() {});
+                  }),
+                  label: Text(tr('start_w')),
+                ),
               if (st == 'pending') ...[
                 ElevatedButton.icon(
                   icon: const Icon(Icons.check, size: 18),
@@ -816,13 +835,10 @@ class _OwnerViewState extends State<OwnerView> {
                         .eq('id', o['id']);
                     if (!mounted) return;
                     setState(() {});
-                    final ph = (u['phone'] ?? '').toString().replaceAll(
-                      RegExp(r'[^0-9]'),
-                      '',
-                    );
+                    final ph = customerPhone.replaceAll(RegExp(r'[^0-9]'), '');
                     if (ph.isNotEmpty) {
                       final msg =
-                          'WashGo ($washName): ${v['plate_number'] ?? ''} ✅ ${o['scheduled_time'] ?? ''}';
+                          'WashGo ($washName): $plate ✅ ${o['scheduled_time'] ?? ''}';
                       await WaHelper.sendRawWhatsApp(
                         phone: ph,
                         text: msg,
@@ -860,20 +876,6 @@ class _OwnerViewState extends State<OwnerView> {
                         .from('orders')
                         .update({'status': 'washing'})
                         .eq('id', o['id']);
-                    if (isAppointmentTab && o['customer_id'] != null) {
-                      final uData = await db
-                          .from('users')
-                          .select('loyalty_points')
-                          .eq('id', o['customer_id'])
-                          .maybeSingle();
-                      await db
-                          .from('users')
-                          .update({
-                            'loyalty_points':
-                                ((uData?['loyalty_points'] ?? 0) as int) + 1,
-                          })
-                          .eq('id', o['customer_id']);
-                    }
                     if (mounted) setState(() {});
                   }),
                   label: Text(tr('start_w')),
@@ -932,13 +934,9 @@ class _OwnerViewState extends State<OwnerView> {
                         .eq('id', o['id']);
                     if (!mounted) return;
                     setState(() {});
-                    final ph = (u['phone'] ?? '').toString().replaceAll(
-                      RegExp(r'[^0-9]'),
-                      '',
-                    );
+                    final ph = customerPhone.replaceAll(RegExp(r'[^0-9]'), '');
                     if (ph.isNotEmpty) {
-                      final msg =
-                          'WashGo ($washName): ${v['plate_number'] ?? ''} ✅';
+                      final msg = 'WashGo ($washName): $plate ✅';
                       await WaHelper.sendRawWhatsApp(
                         phone: ph,
                         text: msg,
@@ -967,6 +965,36 @@ class _OwnerViewState extends State<OwnerView> {
     );
   }
 
+  Widget _elapsedWashLabel(Map<String, dynamic> order) {
+    final startedAt = DateTime.tryParse(
+      (order['started_at'] ??
+              order['washing_started_at'] ??
+              order['washing_at'] ??
+              '')
+          .toString(),
+    );
+    if (startedAt == null) return const SizedBox.shrink();
+    final elapsed = DateTime.now().difference(startedAt.toLocal());
+    final minutes = elapsed.inMinutes < 0 ? 0 : elapsed.inMinutes;
+    final text = widget.lang == 'tr'
+        ? 'Yıkama süresi: $minutes dk'
+        : widget.lang == 'ar'
+        ? 'مدة الغسيل: $minutes دقيقة'
+        : widget.lang == 'fr'
+        ? 'Durée du lavage : $minutes min'
+        : 'Wash duration: $minutes min';
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        '⏱ $text',
+        style: const TextStyle(
+          color: Color(0xFF0077B6),
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
   Widget _buildAppointmentsTab() {
     return FutureBuilder(
       future: db
@@ -976,7 +1004,7 @@ class _OwnerViewState extends State<OwnerView> {
           )
           .eq('car_wash_id', widget.washId)
           .not('scheduled_time', 'is', null)
-          .inFilter('status', ['pending', 'confirmed'])
+          .inFilter('status', ['pending', 'waiting', 'confirmed'])
           .order('created_at', ascending: false),
       builder: (c, s) {
         if (s.hasError) {
@@ -995,10 +1023,8 @@ class _OwnerViewState extends State<OwnerView> {
         return ListView.builder(
           padding: const EdgeInsets.all(14),
           itemCount: orders.length,
-          itemBuilder: (ctx, i) => _buildOrderCard(
-            Map<String, dynamic>.from(orders[i]),
-            isAppointmentTab: true,
-          ),
+          itemBuilder: (ctx, i) =>
+              _buildOrderCard(Map<String, dynamic>.from(orders[i])),
         );
       },
     );
@@ -1024,6 +1050,7 @@ class _OwnerViewState extends State<OwnerView> {
             .where(
               (o) =>
                   o['scheduled_time'] == null ||
+                  o['status'] == 'waiting' ||
                   o['status'] == 'washing' ||
                   o['status'] == 'ready',
             )
@@ -1039,10 +1066,8 @@ class _OwnerViewState extends State<OwnerView> {
         return ListView.builder(
           padding: const EdgeInsets.all(14),
           itemCount: orders.length,
-          itemBuilder: (ctx, i) => _buildOrderCard(
-            Map<String, dynamic>.from(orders[i]),
-            isAppointmentTab: false,
-          ),
+          itemBuilder: (ctx, i) =>
+              _buildOrderCard(Map<String, dynamic>.from(orders[i])),
         );
       },
     );

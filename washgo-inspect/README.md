@@ -5,8 +5,16 @@ A new Flutter project created with FlutLab - https://flutlab.io
 ## WashGo backend setup
 
 The app's PIN reset and administrator operations require Supabase Edge
-Functions and database changes. No live database was changed as part of this
-work.
+Functions and database changes.
+
+The migration `supabase/migrations/20261224000005_washgo_order_stages_loyalty.sql`
+adds stage timestamps, uses the existing `car_washes.loyalty_target` setting,
+and adds server-side loyalty redemption. It was applied to the verified WashGo
+production schema after read-only schema validation and a transactional
+rollback dry-run. A transaction-only smoke test verified stage timestamps,
+reward redemption, completion awards, and rejection refunds. Compare its
+triggers, grants, and RLS policies with any other target project's schema
+before applying it there.
 
 1. Configure Supabase Phone Auth with an SMS provider before using customer
    registration. The app now asks Supabase to send and verify the SMS code; it

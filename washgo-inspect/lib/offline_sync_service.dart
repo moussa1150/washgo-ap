@@ -155,15 +155,40 @@ class OfflineSyncService {
     if (rawCustomer is Map) {
       final customer = Map<String, dynamic>.from(rawCustomer);
       final phone = (customer['phone'] ?? '').toString().trim();
-      if (phone.isNotEmpty) {
-        final savedCustomer = await client
+      final existingId = customer['id']?.toString();
+      final profile = {
+        if (customer.containsKey('full_name'))
+          'full_name': customer['full_name'],
+        if (customer.containsKey('preferred_language'))
+          'preferred_language': customer['preferred_language'],
+        if (customer['has_app'] == true) 'has_app': true,
+      };
+      if (existingId != null) {
+        if (phone.isNotEmpty) profile['phone'] = phone;
+        await client.from('users').update(profile).eq('id', existingId);
+        customerId = existingId;
+      } else if (phone.isNotEmpty) {
+        final existing = await client
             .from('users')
-            .upsert(customer, onConflict: 'phone')
             .select('id')
-            .single();
-        customerId = savedCustomer['id'].toString();
-      } else {
-        customerId = customer['id']?.toString();
+            .eq('phone', phone)
+            .maybeSingle();
+        if (existing != null) {
+          final existingCustomerId = existing['id'].toString();
+          customerId = existingCustomerId;
+          if (phone.isNotEmpty) profile['phone'] = phone;
+          await client
+              .from('users')
+              .update(profile)
+              .eq('id', existingCustomerId);
+        } else {
+          final savedCustomer = await client
+              .from('users')
+              .insert(customer)
+              .select('id')
+              .single();
+          customerId = savedCustomer['id'].toString();
+        }
       }
     }
 

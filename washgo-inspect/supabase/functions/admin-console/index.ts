@@ -49,7 +49,7 @@ Deno.serve(async (request) => {
   if (action === "verify") return jsonResponse(200, { ok: true });
 
   if (action === "list") {
-    const [washes, orders, users] = await Promise.all([
+    const [washes, orders, users, complaints] = await Promise.all([
       supabase
         .from("car_washes")
         .select(
@@ -58,8 +58,15 @@ Deno.serve(async (request) => {
         .order("created_at", { ascending: false }),
       supabase.from("orders").select("car_wash_id, status, total_price"),
       supabase.from("users").select("id"),
+      supabase
+        .from("complaints")
+        .select(
+          "id, car_wash_id, complaint_type, description, created_at",
+        )
+        .order("created_at", { ascending: false }),
     ]);
-    const queryError = washes.error ?? orders.error ?? users.error;
+    const queryError = washes.error ?? orders.error ?? users.error ??
+      complaints.error;
     if (queryError) {
       console.error("Could not load admin overview.", queryError.message);
       return jsonResponse(500, { error: "Could not load admin data." });
@@ -68,6 +75,7 @@ Deno.serve(async (request) => {
       washes: washes.data ?? [],
       orders: orders.data ?? [],
       users_cnt: users.data?.length ?? 0,
+      complaints: complaints.data ?? [],
     });
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -17,7 +18,8 @@ class OwnerSettingsTab extends StatefulWidget {
 class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   final db = Supabase.instance.client;
   final loyaltyCtrl = TextEditingController(),
-      hoursCtrl = TextEditingController();
+      hoursCtrl = TextEditingController(),
+      loyaltyWashesCtrl = TextEditingController(text: '5');
   bool isBusy = false, autoAccept = false, isOpen = true, saving = false;
   bool loadingSettings = true;
   String? settingsError;
@@ -43,6 +45,7 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   void dispose() {
     loyaltyCtrl.dispose();
     hoursCtrl.dispose();
+    loyaltyWashesCtrl.dispose();
     super.dispose();
   }
 
@@ -165,7 +168,7 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
       final res = await db
           .from('car_washes')
           .select(
-            'services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, working_hours',
+            'services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, loyalty_target, working_hours',
           )
           .eq('id', widget.washId)
           .maybeSingle();
@@ -182,6 +185,7 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
         isOpen = res['is_open'] != false;
         logoUrl = signedLogo;
         loyaltyCtrl.text = (res['loyalty_offer'] ?? '').toString();
+        loyaltyWashesCtrl.text = (res['loyalty_target'] ?? 5).toString();
         hoursCtrl.text = (res['working_hours'] ?? '').toString();
         services = raw is List
             ? raw.whereType<Map>().map(Map<String, dynamic>.from).toList()
@@ -278,6 +282,22 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   }
 
   Future<void> _saveSettings() async {
+    final loyaltyWashesRequired = int.tryParse(loyaltyWashesCtrl.text.trim());
+    if (loyaltyWashesRequired == null ||
+        loyaltyWashesRequired < 1 ||
+        loyaltyWashesRequired > 100) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            widget.lang == 'tr'
+                ? 'Ücretsiz yıkama sayısı 1 ile 100 arasında olmalı.'
+                : 'Required washes must be between 1 and 100.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
     setState(() => saving = true);
     try {
       await db
@@ -288,6 +308,7 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
             'staff_perms': perms,
             'services_json': services,
             'loyalty_offer': loyaltyCtrl.text.trim(),
+            'loyalty_target': loyaltyWashesRequired,
           })
           .eq('id', widget.washId);
       await db.from('services').delete().eq('car_wash_id', widget.washId);
@@ -628,6 +649,16 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
             controller: loyaltyCtrl,
             decoration: InputDecoration(
               labelText: tr('loyalty_lbl'),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: loyaltyWashesCtrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              labelText: tr('loyalty_washes_required'),
               border: const OutlineInputBorder(),
             ),
           ),

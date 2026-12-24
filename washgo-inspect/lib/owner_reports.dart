@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'lang.dart';
 import 'offline_sync_service.dart';
+import 'order_stage_timeline.dart';
 import 'wa_helper.dart';
 
 class OwnerReportsTab extends StatefulWidget {
@@ -56,10 +57,12 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
           .select()
           .eq('car_wash_id', widget.washId)
           .order('created_at', ascending: false);
-        final closeDate = _dateKey(DateTime.now());
-        final closing = await db
+      final closeDate = _dateKey(DateTime.now());
+      final closing = await db
           .from('daily_closings')
-          .select('id, close_date, cars_count, total_amount, orders_snapshot, created_at')
+          .select(
+            'id, close_date, cars_count, total_amount, orders_snapshot, created_at',
+          )
           .eq('car_wash_id', widget.washId)
           .eq('close_date', closeDate)
           .maybeSingle();
@@ -190,7 +193,14 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : Text(_txt('تأكيد الإغلاق', 'Günü kapat', 'Clôturer', 'Close day')),
+                  : Text(
+                      _txt(
+                        'تأكيد الإغلاق',
+                        'Günü kapat',
+                        'Clôturer',
+                        'Close day',
+                      ),
+                    ),
             ),
           ],
         ),
@@ -610,7 +620,14 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                     '${v['plate_number'] ?? ''} • ${o['selected_service'] ?? ''}',
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
-                  subtitle: Text(v['car_model'] ?? ''),
+                  subtitle: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text((v['car_model'] ?? '').toString()),
+                      OrderStageTimeline(order: o, lang: widget.lang),
+                    ],
+                  ),
                   trailing: Text(
                     '${o['total_price'] ?? 0} TRY',
                     style: const TextStyle(
