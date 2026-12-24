@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -33,6 +35,9 @@ class _OwnerViewState extends State<OwnerView> {
       noteCtrl = TextEditingController();
   String pCode = '+90', carType = 'sedan', washName = '';
   bool saving = false, loaded = false;
+  String? loadError;
+  Timer? _lookupTimer;
+  int _lookupRevision = 0;
   Map<String, dynamic>? foundCar, selectedSrv;
   List<Map<String, dynamic>> services = [];
   Map<String, dynamic> perms = {
@@ -45,69 +50,146 @@ class _OwnerViewState extends State<OwnerView> {
   };
   String tr(String k) => L.t(widget.lang, k);
 
-  @override
-  void initState() {
-    super.initState();
-    phCtrl.addListener(() => _lookupPhone(phCtrl.text));
-    db
-        .from('car_washes')
-        .select('name, services_json, staff_perms')
-        .eq('id', widget.washId)
-        .maybeSingle()
-        .then((res) {
-          if (res != null && mounted) {
-            final raw = res['services_json'], pRaw = res['staff_perms'];
-            setState(() {
-              washName = res['name'] ?? '';
-              services = raw is List
-                  ? raw.map((e) => Map<String, dynamic>.from(e)).toList()
-                  : [];
-              if (services.isNotEmpty) selectedSrv = services.first;
-              if (widget.isStaff && pRaw is Map) {
-                perms = Map<String, dynamic>.from(pRaw);
-              }
-              loaded = true;
-            });
-          }
-        });
+  void _showDatabaseError(Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+    );
   }
 
-  Future<void> _lookupPlate(String v) async {
-    if (v.trim().length < 4) return;
-    final res = await db
-        .from('vehicles')
-        .select('*, users(*)')
-        .eq('plate_number', v.trim().toUpperCase())
-        .maybeSingle();
-    if (res != null && mounted) {
-      setState(() {
-        foundCar = res;
-        mCtrl.text = res['car_model'] ?? '';
-        nCtrl.text = res['users']?['full_name'] ?? '';
-        noteCtrl.text = res['permanent_notes'] ?? '';
-      });
-    } else if (mounted) {
-      setState(() => foundCar = null);
+  Future<void> _runDatabaseAction(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (error) {
+      _showDatabaseError(error);
     }
   }
 
-  Future<void> _lookupPhone(String v) async {
+  @override
+  void initState() {
+    super.initState();
+    phCtrl.addListener(_schedulePhoneLookup);
+    _loadWash();
+  }
+
+  @override
+  void dispose() {
+    _lookupTimer?.cancel();
+    pCtrl.dispose();
+    mCtrl.dispose();
+    phCtrl.dispose();
+    nCtrl.dispose();
+    noteCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadWash() async {
+    if (mounted) {
+      setState(() {
+        loaded = false;
+        loadError = null;
+      });
+    }
+    try {
+      final res = await db
+          .from('car_washes')
+          .select('name, services_json, staff_perms')
+          .eq('id', widget.washId)
+          .maybeSingle();
+      if (res == null) throw StateError('Car wash was not found.');
+      final raw = res['services_json'], pRaw = res['staff_perms'];
+      if (!mounted) return;
+      setState(() {
+        washName = (res['name'] ?? '').toString();
+        services = raw is List
+            ? raw.whereType<Map>().map(Map<String, dynamic>.from).toList()
+            : [];
+        selectedSrv = services.isEmpty ? null : services.first;
+        if (widget.isStaff && pRaw is Map) {
+          perms = Map<String, dynamic>.from(pRaw);
+        }
+        loaded = true;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        loadError = error.toString();
+        loaded = true;
+      });
+    }
+  }
+
+  void _schedulePhoneLookup() {
+    _lookupTimer?.cancel();
+    final revision = ++_lookupRevision;
+    final value = phCtrl.text;
+    if (value.trim().length < 7) return;
+    _lookupTimer = Timer(
+      const Duration(milliseconds: 350),
+      () => _lookupPhone(value, revision),
+    );
+  }
+
+  void _schedulePlateLookup(String value) {
+    _lookupTimer?.cancel();
+    final revision = ++_lookupRevision;
+    if (value.trim().length < 4) return;
+    _lookupTimer = Timer(
+      const Duration(milliseconds: 350),
+      () => _lookupPlate(value, revision),
+    );
+  }
+
+  Future<void> _lookupPlate(String v, int revision) async {
+    if (v.trim().length < 4) return;
+    try {
+      final res = await db
+          .from('vehicles')
+          .select('*, users(*)')
+          .eq('plate_number', v.trim().toUpperCase())
+          .maybeSingle();
+      if (revision != _lookupRevision) return;
+      if (res != null && mounted) {
+        setState(() {
+          foundCar = res;
+          mCtrl.text = res['car_model'] ?? '';
+          nCtrl.text = res['users']?['full_name'] ?? '';
+          noteCtrl.text = res['permanent_notes'] ?? '';
+        });
+      } else if (mounted) {
+        setState(() => foundCar = null);
+      }
+    } catch (_) {
+      if (revision == _lookupRevision && mounted) {
+        setState(() => foundCar = null);
+      }
+    }
+  }
+
+  Future<void> _lookupPhone(String v, int revision) async {
     if (v.trim().length < 7) return;
-    final full = WaHelper.formatFull(pCode, v);
-    final res = await db
-        .from('vehicles')
-        .select('*, users!inner(*)')
-        .eq('users.phone', full)
-        .limit(1)
-        .maybeSingle();
-    if (res != null && mounted) {
+    try {
+      final full = WaHelper.formatFull(pCode, v);
+      final res = await db
+          .from('vehicles')
+          .select('*, users!inner(*)')
+          .eq('users.phone', full)
+          .limit(1)
+          .maybeSingle();
+      if (revision != _lookupRevision || !mounted) return;
       setState(() {
         foundCar = res;
-        pCtrl.text = res['plate_number'] ?? '';
-        mCtrl.text = res['car_model'] ?? '';
-        nCtrl.text = res['users']?['full_name'] ?? '';
-        noteCtrl.text = res['permanent_notes'] ?? '';
+        if (res != null) {
+          pCtrl.text = (res['plate_number'] ?? '').toString();
+          mCtrl.text = (res['car_model'] ?? '').toString();
+          nCtrl.text = (res['users']?['full_name'] ?? '').toString();
+          noteCtrl.text = (res['permanent_notes'] ?? '').toString();
+        }
       });
+    } catch (_) {
+      if (revision == _lookupRevision && mounted) {
+        setState(() => foundCar = null);
+      }
     }
   }
 
@@ -275,15 +357,17 @@ class _OwnerViewState extends State<OwnerView> {
       ),
     );
     if (method == null) return;
-    await db
-        .from('orders')
-        .update({
-          'status': 'completed',
-          'payment_method': method,
-          'completed_at': DateTime.now().toIso8601String(),
-        })
-        .eq('id', o['id']);
-    if (mounted) setState(() {});
+    await _runDatabaseAction(() async {
+      await db
+          .from('orders')
+          .update({
+            'status': 'completed',
+            'payment_method': method,
+            'completed_at': DateTime.now().toIso8601String(),
+          })
+          .eq('id', o['id']);
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _deleteOrCancelOrder(Map<String, dynamic> o) async {
@@ -306,22 +390,24 @@ class _OwnerViewState extends State<OwnerView> {
       ),
     );
     if (ok != true) return;
-    await db.from('orders').delete().eq('id', o['id']);
-    if (o['customer_id'] != null && o['scheduled_time'] == null) {
-      final uData = await db
-          .from('users')
-          .select('loyalty_points')
-          .eq('id', o['customer_id'])
-          .maybeSingle();
-      final pts = (uData?['loyalty_points'] ?? 0) as int;
-      if (pts > 0) {
-        await db
+    await _runDatabaseAction(() async {
+      await db.from('orders').delete().eq('id', o['id']);
+      if (o['customer_id'] != null && o['scheduled_time'] == null) {
+        final uData = await db
             .from('users')
-            .update({'loyalty_points': pts - 1})
-            .eq('id', o['customer_id']);
+            .select('loyalty_points')
+            .eq('id', o['customer_id'])
+            .maybeSingle();
+        final pts = (uData?['loyalty_points'] ?? 0) as int;
+        if (pts > 0) {
+          await db
+              .from('users')
+              .update({'loyalty_points': pts - 1})
+              .eq('id', o['customer_id']);
+        }
       }
-    }
-    if (mounted) setState(() {});
+      if (mounted) setState(() {});
+    });
   }
 
   Future<void> _uploadPhoto(String orderId, String col) async {
@@ -384,10 +470,15 @@ class _OwnerViewState extends State<OwnerView> {
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
             onPressed: () async {
               final reason = rCtrl.text.trim();
-              await db
-                  .from('orders')
-                  .update({'status': 'rejected', 'reject_reason': reason})
-                  .eq('id', o['id']);
+              try {
+                await db
+                    .from('orders')
+                    .update({'status': 'rejected', 'reject_reason': reason})
+                    .eq('id', o['id']);
+              } catch (error) {
+                _showDatabaseError(error);
+                return;
+              }
               if (dCtx.mounted) Navigator.pop(dCtx);
               if (!mounted) return;
               setState(() {});
@@ -440,7 +531,7 @@ class _OwnerViewState extends State<OwnerView> {
             children: [
               TextField(
                 controller: pCtrl,
-                onChanged: _lookupPlate,
+                onChanged: _schedulePlateLookup,
                 textCapitalization: TextCapitalization.characters,
                 decoration: InputDecoration(
                   labelText: tr('plate'),
@@ -716,7 +807,7 @@ class _OwnerViewState extends State<OwnerView> {
                       vertical: 10,
                     ),
                   ),
-                  onPressed: () async {
+                  onPressed: () => _runDatabaseAction(() async {
                     await db
                         .from('orders')
                         .update({'status': 'confirmed'})
@@ -736,7 +827,7 @@ class _OwnerViewState extends State<OwnerView> {
                         context: context,
                       );
                     }
-                  },
+                  }),
                   label: Text(tr('accept')),
                 ),
                 ElevatedButton.icon(
@@ -762,7 +853,7 @@ class _OwnerViewState extends State<OwnerView> {
                       vertical: 10,
                     ),
                   ),
-                  onPressed: () async {
+                  onPressed: () => _runDatabaseAction(() async {
                     await db
                         .from('orders')
                         .update({'status': 'washing'})
@@ -781,8 +872,8 @@ class _OwnerViewState extends State<OwnerView> {
                           })
                           .eq('id', o['customer_id']);
                     }
-                    setState(() {});
-                  },
+                    if (mounted) setState(() {});
+                  }),
                   label: Text(tr('start_w')),
                 ),
                 OutlinedButton.icon(
@@ -832,7 +923,7 @@ class _OwnerViewState extends State<OwnerView> {
                       vertical: 10,
                     ),
                   ),
-                  onPressed: () async {
+                  onPressed: () => _runDatabaseAction(() async {
                     await db
                         .from('orders')
                         .update({'status': 'ready'})
@@ -852,7 +943,7 @@ class _OwnerViewState extends State<OwnerView> {
                         context: context,
                       );
                     }
-                  },
+                  }),
                   child: Text(tr('ready_w')),
                 ),
               if (st == 'ready')
@@ -959,6 +1050,20 @@ class _OwnerViewState extends State<OwnerView> {
   Widget build(BuildContext context) {
     if (!loaded) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (loadError != null) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Could not load car wash: $loadError'),
+              const SizedBox(height: 12),
+              ElevatedButton(onPressed: _loadWash, child: Text(tr('retry'))),
+            ],
+          ),
+        ),
+      );
     }
     final tabs = <Tab>[], views = <Widget>[];
     if (perms['reg'] == true) {

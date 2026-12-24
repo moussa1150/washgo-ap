@@ -44,7 +44,22 @@ class _WashDetailViewState extends State<WashDetailView> {
     if (services.isNotEmpty) {
       selectedSrvName = services.first['name']?.toString();
     }
-    SharedPreferences.getInstance().then((prefs) {
+    _loadSavedCustomer();
+  }
+
+  @override
+  void dispose() {
+    nameCtrl.dispose();
+    phoneCtrl.dispose();
+    plateCtrl.dispose();
+    modelCtrl.dispose();
+    addrCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadSavedCustomer() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
       if (!mounted) return;
       setState(() {
         nameCtrl.text = prefs.getString('user_name') ?? '';
@@ -59,7 +74,13 @@ class _WashDetailViewState extends State<WashDetailView> {
           phoneCtrl.text = savedFullPhone;
         }
       });
-    });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   num _getSrvPrice(Map<String, dynamic>? s) {
@@ -104,6 +125,26 @@ class _WashDetailViewState extends State<WashDetailView> {
 
   Future<void> _submitOrder() async {
     if (phoneCtrl.text.trim().isEmpty || plateCtrl.text.trim().isEmpty) return;
+    if (orderType == 'home_delivery' &&
+        (addrCtrl.text.trim().isEmpty || pLat == null || pLng == null)) {
+      final message = widget.lang == 'ar'
+          ? 'أدخل عنوان الاستلام وحدد موقعه أولاً.'
+          : widget.lang == 'tr'
+          ? 'Teslim alma adresini girip konumunu belirleyin.'
+          : widget.lang == 'fr'
+          ? 'Saisissez l’adresse et indiquez sa position.'
+          : 'Enter a pickup address and capture its location.';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.orange),
+      );
+      return;
+    }
+    if (services.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('srv_name')), backgroundColor: Colors.orange),
+      );
+      return;
+    }
     setState(() => loading = true);
     try {
       final fullPh = WaHelper.formatFull(pCode, phoneCtrl.text);

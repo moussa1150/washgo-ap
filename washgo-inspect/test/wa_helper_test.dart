@@ -54,6 +54,13 @@ void main() {
       expect(WaHelper.formatFull('+90', '0532 123 4567'), '+905321234567');
     });
 
+    test('normalizes local and international numbers without prefixing twice',
+        () {
+      expect(WaHelper.normalizeFull('0532 123 4567'), '+905321234567');
+      expect(WaHelper.normalizeFull('+966 50 123 4567'), '+966501234567');
+      expect(WaHelper.normalizeFull('00966 50 123 4567'), '+966501234567');
+    });
+
     test('rejects invalid WhatsApp phone numbers', () {
       expect(
         () => WaHelper.whatsappUri(phone: 'not a number'),

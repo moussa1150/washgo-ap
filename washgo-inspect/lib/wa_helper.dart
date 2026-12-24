@@ -32,6 +32,26 @@ class WaHelper {
     return '+$clean';
   }
 
+  static String normalizeFull(
+    String rawPhone, {
+    String defaultCountryCode = '+90',
+  }) {
+    final trimmed = rawPhone.trim();
+    final digits = trimmed.replaceAll(RegExp(r'[^0-9]'), '');
+    if (!trimmed.startsWith('+') && !digits.startsWith('00')) {
+      return formatFull(defaultCountryCode, trimmed);
+    }
+    final international = digits.startsWith('00')
+        ? digits.substring(2)
+        : digits;
+    if (international.length < 8 ||
+        international.length > 15 ||
+        international.startsWith('0')) {
+      throw const FormatException('Enter a valid international phone number.');
+    }
+    return '+$international';
+  }
+
   static Uri whatsappUri({required String phone, String? text}) {
     final numOnly = phone.replaceAll(RegExp(r'[^0-9]'), '');
     if (numOnly.length < 8 || numOnly.length > 15 || numOnly.startsWith('0')) {
@@ -64,11 +84,16 @@ class WaHelper {
     required String text,
     BuildContext? context,
   }) async {
-    final launched = await launchUrl(
-      rawWhatsAppUri(phone: phone, text: text),
-      mode: LaunchMode.platformDefault,
-      webOnlyWindowName: '_top',
-    );
+    var launched = false;
+    try {
+      launched = await launchUrl(
+        rawWhatsAppUri(phone: phone, text: text),
+        mode: LaunchMode.platformDefault,
+        webOnlyWindowName: '_top',
+      );
+    } catch (_) {
+      launched = false;
+    }
     if (!launched && context?.mounted == true) {
       ScaffoldMessenger.of(
         context!,

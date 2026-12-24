@@ -16,27 +16,35 @@ class OfflineSyncService {
   static StreamSubscription<List<ConnectivityResult>>?
   _connectivitySubscription;
   static bool _syncing = false;
+  static bool _initialized = false;
 
   static final ValueNotifier<int> pendingCount = ValueNotifier(0);
   static final ValueNotifier<String?> syncError = ValueNotifier(null);
 
   static Future<void> initialize() async {
-    await Hive.initFlutter();
-    _pendingBox = await Hive.openBox<Map>(_pendingBoxName);
-    _cacheBox = await Hive.openBox<dynamic>(_cacheBoxName);
-    await _refreshPendingCount();
+    if (_initialized) return;
+    try {
+      await Hive.initFlutter();
+      _pendingBox = await Hive.openBox<Map>(_pendingBoxName);
+      _cacheBox = await Hive.openBox<dynamic>(_cacheBoxName);
+      _initialized = true;
+      await _refreshPendingCount();
 
-    _connectivitySubscription = Connectivity().onConnectivityChanged.listen(
-      (results) {
-        if (results.any((result) => result != ConnectivityResult.none)) {
-          unawaited(syncPending());
-        }
-      },
-      onError: (Object error) {
-        syncError.value = error.toString();
-      },
-    );
-    await syncPending();
+      _connectivitySubscription = Connectivity().onConnectivityChanged.listen(
+        (results) {
+          if (results.any((result) => result != ConnectivityResult.none)) {
+            unawaited(syncPending());
+          }
+        },
+        onError: (Object error) {
+          syncError.value = error.toString();
+        },
+      );
+      await syncPending();
+    } catch (error) {
+      _initialized = false;
+      syncError.value = error.toString();
+    }
   }
 
   static Future<void> dispose() async {
@@ -45,10 +53,12 @@ class OfflineSyncService {
   }
 
   static Future<void> cacheList(String key, List<Map<String, dynamic>> value) {
+    if (!_initialized) return Future.value();
     return _cacheBox.put(key, value);
   }
 
   static List<Map<String, dynamic>>? readCachedList(String key) {
+    if (!_initialized) return null;
     final value = _cacheBox.get(key);
     if (value is! List) return null;
     return value
@@ -62,6 +72,9 @@ class OfflineSyncService {
     required Map<String, dynamic> vehicle,
     required Map<String, dynamic> order,
   }) async {
+    if (!_initialized) {
+      throw StateError('Offline order storage is unavailable.');
+    }
     final id = _newUuid();
     await _pendingBox.put(id, {
       'id': id,
@@ -72,10 +85,13 @@ class OfflineSyncService {
     });
     await _refreshPendingCount();
 
-    if (!await _hasConnection()) return const OfflineOrderResult(synced: false);
+    if (!await _hasConnection()) {
+      return const OfflineOrderResult(synced: false);
+    }
 
     try {
       final customerId = await _syncOrder(id);
+      await _pendingBox.delete(id);
       syncError.value = null;
       await _refreshPendingCount();
       return OfflineOrderResult(synced: true, customerId: customerId);
@@ -84,36 +100,44 @@ class OfflineSyncService {
         syncError.value = null;
         return const OfflineOrderResult(synced: false);
       }
-      await _pendingBox.delete(id);
+      syncError.value = error.toString();
       await _refreshPendingCount();
       rethrow;
     }
   }
 
   static Future<void> syncPending() async {
-    if (_syncing || !await _hasConnection()) return;
+    if (!_initialized || _syncing || !await _hasConnection()) return;
     _syncing = true;
+    Object? syncFailure;
     try {
       for (final id in _pendingBox.keys.toList()) {
         try {
           await _syncOrder(id.toString());
           await _pendingBox.delete(id);
-          syncError.value = null;
         } catch (error) {
-          syncError.value = error.toString();
+          syncFailure ??= error;
           if (_isNetworkError(error) || !await _hasConnection()) break;
-          break;
         }
       }
     } finally {
       _syncing = false;
       await _refreshPendingCount();
+      if (_pendingBox.isEmpty) {
+        syncError.value = null;
+      } else if (syncFailure != null) {
+        syncError.value = syncFailure.toString();
+      }
     }
   }
 
   static Future<bool> _hasConnection() async {
-    final results = await Connectivity().checkConnectivity();
-    return results.any((result) => result != ConnectivityResult.none);
+    try {
+      final results = await Connectivity().checkConnectivity();
+      return results.any((result) => result != ConnectivityResult.none);
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<bool> isOffline() async => !await _hasConnection();
@@ -170,6 +194,7 @@ class OfflineSyncService {
   }
 
   static Future<void> _refreshPendingCount() async {
+    if (!_initialized) return;
     pendingCount.value = _pendingBox.length;
   }
 

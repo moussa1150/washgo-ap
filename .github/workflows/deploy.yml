@@ -20,7 +20,7 @@ jobs:
         run: flutter pub get
       - name: Build Web
         working-directory: washgo-inspect
-        run: flutter build web --release --base-href "/washgo-ap/"
+        run: flutter build web --release --base-href "/washgo-ap/" --no-wasm-dry-run
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4
         with:

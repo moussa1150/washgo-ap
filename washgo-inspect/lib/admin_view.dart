@@ -14,6 +14,17 @@ class AdminView extends StatefulWidget {
 class _AdminViewState extends State<AdminView> {
   final db = Supabase.instance.client;
   String searchQ = '';
+  late Future<Map<String, dynamic>> _overviewFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _overviewFuture = _loadAll();
+  }
+
+  void _refreshOverview() {
+    setState(() => _overviewFuture = _loadAll());
+  }
 
   String _txt(String ar, String tr, String fr, String en) {
     if (widget.lang == 'ar') return ar;
@@ -92,7 +103,7 @@ class _AdminViewState extends State<AdminView> {
     try {
       await db.functions.invoke('admin-console', body: payload);
       if (mounted) {
-        setState(() {});
+        _refreshOverview();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -158,7 +169,7 @@ class _AdminViewState extends State<AdminView> {
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            onPressed: () => setState(() {}),
+            onPressed: _refreshOverview,
           ),
           IconButton(
             icon: const Icon(Icons.logout),
@@ -171,7 +182,7 @@ class _AdminViewState extends State<AdminView> {
         ],
       ),
       body: FutureBuilder<Map<String, dynamic>>(
-        future: _loadAll(),
+        future: _overviewFuture,
         builder: (c, s) {
           if (s.hasError) {
             return Center(

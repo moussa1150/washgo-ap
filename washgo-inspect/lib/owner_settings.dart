@@ -3,6 +3,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'lang.dart';
+import 'session_helper.dart';
 import 'screens.dart';
 
 class OwnerSettingsTab extends StatefulWidget {
@@ -17,6 +18,8 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   final loyaltyCtrl = TextEditingController(),
       hoursCtrl = TextEditingController();
   bool isBusy = false, autoAccept = false, isOpen = true, saving = false;
+  bool loadingSettings = true;
+  String? settingsError;
   String? logoUrl;
   List<Map<String, dynamic>> services = [];
   Map<String, dynamic> perms = {
@@ -32,30 +35,14 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   @override
   void initState() {
     super.initState();
-    db
-        .from('car_washes')
-        .select(
-          'services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, working_hours',
-        )
-        .eq('id', widget.washId)
-        .maybeSingle()
-        .then((res) {
-          if (res != null && mounted) {
-            final raw = res['services_json'], pRaw = res['staff_perms'];
-            setState(() {
-              isBusy = res['is_busy'] ?? false;
-              autoAccept = res['auto_accept_orders'] ?? false;
-              isOpen = res['is_open'] ?? true;
-              logoUrl = res['logo_url'];
-              loyaltyCtrl.text = res['loyalty_offer'] ?? '';
-              hoursCtrl.text = res['working_hours'] ?? '';
-              services = raw is List
-                  ? raw.map((e) => Map<String, dynamic>.from(e)).toList()
-                  : [];
-              if (pRaw is Map) perms = Map<String, dynamic>.from(pRaw);
-            });
-          }
-        });
+    _loadSettings();
+  }
+
+  @override
+  void dispose() {
+    loyaltyCtrl.dispose();
+    hoursCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _changePins() async {
@@ -168,6 +155,73 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
     }
   }
 
+  Future<void> _loadSettings() async {
+    setState(() {
+      loadingSettings = true;
+      settingsError = null;
+    });
+    try {
+      final res = await db
+          .from('car_washes')
+          .select(
+            'services_json, staff_perms, is_busy, auto_accept_orders, is_open, logo_url, loyalty_offer, working_hours',
+          )
+          .eq('id', widget.washId)
+          .maybeSingle();
+      if (res == null) throw StateError('Car wash was not found.');
+      final raw = res['services_json'], pRaw = res['staff_perms'];
+      if (!mounted) return;
+      setState(() {
+        isBusy = res['is_busy'] == true;
+        autoAccept = res['auto_accept_orders'] == true;
+        isOpen = res['is_open'] != false;
+        logoUrl = res['logo_url']?.toString();
+        loyaltyCtrl.text = (res['loyalty_offer'] ?? '').toString();
+        hoursCtrl.text = (res['working_hours'] ?? '').toString();
+        services = raw is List
+            ? raw.whereType<Map>().map(Map<String, dynamic>.from).toList()
+            : [];
+        if (pRaw is Map) perms = Map<String, dynamic>.from(pRaw);
+        loadingSettings = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        settingsError = error.toString();
+        loadingSettings = false;
+      });
+    }
+  }
+
+  Future<void> _updateSwitch(String column, bool value) async {
+    final previous = column == 'auto_accept_orders' ? autoAccept : isBusy;
+    setState(() {
+      if (column == 'auto_accept_orders') {
+        autoAccept = value;
+      } else {
+        isBusy = value;
+      }
+    });
+    try {
+      await db
+          .from('car_washes')
+          .update({column: value})
+          .eq('id', widget.washId);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (column == 'auto_accept_orders') {
+          autoAccept = previous;
+        } else {
+          isBusy = previous;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+      );
+    }
+  }
+
   Future<void> _pickLogo() async {
     try {
       final img = await ImagePicker().pickImage(
@@ -260,6 +314,16 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
   }
 
   Future<void> _logout() async {
+    try {
+      await SessionHelper.signOutAndClearLocalData();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
@@ -340,6 +404,26 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
 
   @override
   Widget build(BuildContext context) {
+    if (loadingSettings) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    if (settingsError != null) {
+      return Scaffold(
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Could not load settings: $settingsError'),
+              const SizedBox(height: 12),
+              ElevatedButton(
+                onPressed: _loadSettings,
+                child: Text(tr('retry')),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final isAr = widget.lang == 'ar';
     final qrBtnLabel = widget.lang == 'ar'
         ? 'عرض وطباعة QR Code الخاص بمغسلتي'
@@ -413,24 +497,12 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
           SwitchListTile(
             title: Text(tr('auto_ord')),
             value: autoAccept,
-            onChanged: (v) async {
-              setState(() => autoAccept = v);
-              await db
-                  .from('car_washes')
-                  .update({'auto_accept_orders': v})
-                  .eq('id', widget.washId);
-            },
+            onChanged: (v) => _updateSwitch('auto_accept_orders', v),
           ),
           SwitchListTile(
             title: Text(tr('stop_book')),
             value: isBusy,
-            onChanged: (v) async {
-              setState(() => isBusy = v);
-              await db
-                  .from('car_washes')
-                  .update({'is_busy': v})
-                  .eq('id', widget.washId);
-            },
+            onChanged: (v) => _updateSwitch('is_busy', v),
           ),
           const Divider(),
           OutlinedButton.icon(

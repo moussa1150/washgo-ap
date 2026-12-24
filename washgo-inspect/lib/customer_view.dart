@@ -9,6 +9,7 @@ import 'screens.dart';
 import 'wash_detail_view.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
+import 'session_helper.dart';
 
 class CustomerView extends StatefulWidget {
   final String lang;
@@ -36,12 +37,28 @@ class _CustomerViewState extends State<CustomerView> {
   }
 
   Future<void> _custLogout() async {
+    try {
+      await SessionHelper.signOutAndClearLocalData();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+      return;
+    }
     if (!mounted) return;
     Navigator.pushAndRemoveUntil(
       context,
       MaterialPageRoute(builder: (_) => RoleScreen(lang: widget.lang)),
       (r) => false,
     );
+  }
+
+  @override
+  void dispose() {
+    searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadFast() async {
@@ -159,21 +176,11 @@ class _CustomerViewState extends State<CustomerView> {
 
   Future<void> _openQuickBookModal() async {
     if (lastWashId == null) return;
-    final nameCtrl = TextEditingController(text: savedName);
-    final phoneCtrl = TextEditingController(text: savedPhone);
-    final plateCtrl = TextEditingController(text: savedPlate);
-    final modelCtrl = TextEditingController(text: savedModel);
-    String selSrv = lastSrvName ?? '';
-    num selPrice = lastPrice;
-    String selType = lastCarType ?? 'sedan';
-    String? selTime;
-    bool sending = false;
-
     Map<String, dynamic>? w;
     try {
       w = await db
           .from('car_washes')
-          .select('services_json, auto_accept_orders')
+          .select('services_json, auto_accept_orders, is_busy')
           .eq('id', lastWashId!)
           .maybeSingle();
     } catch (error) {
@@ -189,10 +196,48 @@ class _CustomerViewState extends State<CustomerView> {
       }
       if (w == null) rethrow;
     }
-    final srvs = w?['services_json'] is List
-        ? List<Map<String, dynamic>>.from(w!['services_json'])
+    if (w == null) throw StateError('Car wash was not found.');
+    if (w['is_busy'] == true) {
+      final message = widget.lang == 'ar'
+          ? 'المغسلة مزدحمة حالياً؛ لا يمكن إنشاء حجز الآن.'
+          : widget.lang == 'tr'
+          ? 'İşletme şu anda yoğun; yeni rezervasyon alınamıyor.'
+          : widget.lang == 'fr'
+          ? 'La station est occupée; aucune réservation n’est possible.'
+          : 'The car wash is busy and cannot accept a booking now.';
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), backgroundColor: Colors.orange),
+        );
+      }
+      return;
+    }
+    final srvs = w['services_json'] is List
+        ? List<Map<String, dynamic>>.from(w['services_json'])
         : <Map<String, dynamic>>[];
-    final auto = w?['auto_accept_orders'] == true;
+    if (srvs.isEmpty) throw StateError('No services are available.');
+    final selectedService = srvs.where((e) => e['name'] == lastSrvName);
+    final selected = selectedService.isNotEmpty
+        ? selectedService.first
+        : srvs.first;
+    final nameCtrl = TextEditingController(text: savedName);
+    final phoneCtrl = TextEditingController(text: savedPhone);
+    final plateCtrl = TextEditingController(text: savedPlate);
+    final modelCtrl = TextEditingController(text: savedModel);
+    String selSrv = (selected['name'] ?? '').toString();
+    num selPrice =
+        num.tryParse(
+          ((lastCarType == 'suv'
+                      ? selected['price_suv']
+                      : selected['price_sedan']) ??
+                  0)
+              .toString(),
+        ) ??
+        0;
+    String selType = lastCarType ?? 'sedan';
+    String? selTime;
+    bool sending = false;
+    final auto = w['auto_accept_orders'] == true;
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -392,15 +437,15 @@ class _CustomerViewState extends State<CustomerView> {
                           }
                           setModalState(() => sending = true);
                           try {
+                            final fullPhone = WaHelper.normalizeFull(
+                              phoneCtrl.text,
+                            );
                             final prefs = await SharedPreferences.getInstance();
                             await prefs.setString(
                               'user_name',
                               nameCtrl.text.trim(),
                             );
-                            await prefs.setString(
-                              'user_phone',
-                              phoneCtrl.text.trim(),
-                            );
+                            await prefs.setString('user_phone', fullPhone);
                             await prefs.setString(
                               'user_plate',
                               plateCtrl.text.trim().toUpperCase(),
@@ -421,7 +466,7 @@ class _CustomerViewState extends State<CustomerView> {
                                 'full_name': nameCtrl.text.trim().isEmpty
                                     ? 'Customer'
                                     : nameCtrl.text.trim(),
-                                'phone': phoneCtrl.text.trim(),
+                                'phone': fullPhone,
                                 'preferred_language': widget.lang,
                                 'has_app': true,
                               },
@@ -491,7 +536,12 @@ class _CustomerViewState extends State<CustomerView> {
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      nameCtrl.dispose();
+      phoneCtrl.dispose();
+      plateCtrl.dispose();
+      modelCtrl.dispose();
+    });
   }
 
   double _d(double lat, double lng) {
@@ -645,7 +695,20 @@ class _CustomerViewState extends State<CustomerView> {
                         vertical: 10,
                       ),
                     ),
-                    onPressed: _openQuickBookModal,
+                    onPressed: () async {
+                      try {
+                        await _openQuickBookModal();
+                      } catch (error) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('$error'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
+                    },
                     child: Text(
                       tr('book'),
                       style: const TextStyle(fontWeight: FontWeight.bold),

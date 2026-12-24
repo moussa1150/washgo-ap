@@ -15,7 +15,18 @@ class OwnerReportsTab extends StatefulWidget {
 class _OwnerReportsTabState extends State<OwnerReportsTab> {
   final db = Supabase.instance.client;
   String period = 'day';
+  late Future<Map<String, dynamic>> _financeFuture;
   String tr(String k) => L.t(widget.lang, k);
+
+  @override
+  void initState() {
+    super.initState();
+    _financeFuture = _loadFinance();
+  }
+
+  void _reloadFinance() {
+    setState(() => _financeFuture = _loadFinance());
+  }
 
   String _txt(String ar, String tr, String fr, String en) {
     if (widget.lang == 'ar') return ar;
@@ -100,64 +111,100 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
 
   void _addExpenseDialog() {
     final tCtrl = TextEditingController(), aCtrl = TextEditingController();
+    var savingExpense = false;
     showDialog(
       context: context,
-      builder: (dCtx) => AlertDialog(
-        title: Text(
-          _txt(
-            'إضافة مصروف للمغسلة',
-            'Gider Ekle',
-            'Ajouter une dépense',
-            'Add Shop Expense',
+      builder: (dCtx) => StatefulBuilder(
+        builder: (dCtx, setDialogState) => AlertDialog(
+          title: Text(
+            _txt(
+              'إضافة مصروف للمغسلة',
+              'Gider Ekle',
+              'Ajouter une dépense',
+              'Add Shop Expense',
+            ),
           ),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: tCtrl,
-              decoration: InputDecoration(
-                labelText: _txt(
-                  'البيان (شامبو، كهرباء...)',
-                  'Açıklama (Şampuan, Çay...)',
-                  'Description',
-                  'Description',
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: tCtrl,
+                decoration: InputDecoration(
+                  labelText: _txt(
+                    'البيان (شامبو، كهرباء...)',
+                    'Açıklama (Şampuan, Çay...)',
+                    'Description',
+                    'Description',
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: aCtrl,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(labelText: tr('price')),
+              const SizedBox(height: 10),
+              TextField(
+                controller: aCtrl,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(labelText: tr('price')),
+              ),
+            ],
+          ),
+          actions: [
+            ElevatedButton(
+              onPressed: savingExpense
+                  ? null
+                  : () async {
+                      final amt = double.tryParse(aCtrl.text.trim());
+                      if (tCtrl.text.trim().isEmpty ||
+                          amt == null ||
+                          !amt.isFinite ||
+                          amt <= 0) {
+                        return;
+                      }
+                      setDialogState(() => savingExpense = true);
+                      try {
+                        await db.from('shop_expenses').insert({
+                          'car_wash_id': widget.washId,
+                          'title': tCtrl.text.trim(),
+                          'amount': amt,
+                        });
+                        if (dCtx.mounted) Navigator.pop(dCtx);
+                        if (mounted) _reloadFinance();
+                      } catch (error) {
+                        if (dCtx.mounted) {
+                          setDialogState(() => savingExpense = false);
+                        }
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('$error'),
+                              backgroundColor: Colors.red,
+                            ),
+                          );
+                        }
+                      }
+                    },
+              child: savingExpense
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('OK'),
             ),
           ],
         ),
-        actions: [
-          ElevatedButton(
-            onPressed: () async {
-              final amt = double.tryParse(aCtrl.text.trim()) ?? 0;
-              if (tCtrl.text.trim().isEmpty || amt <= 0) return;
-              await db.from('shop_expenses').insert({
-                'car_wash_id': widget.washId,
-                'title': tCtrl.text.trim(),
-                'amount': amt,
-              });
-              if (dCtx.mounted) Navigator.pop(dCtx);
-              if (mounted) setState(() {});
-            },
-            child: const Text('OK'),
-          ),
-        ],
       ),
-    );
+    ).whenComplete(() {
+      tCtrl.dispose();
+      aCtrl.dispose();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final start = _startDate();
     return FutureBuilder<Map<String, dynamic>>(
-      future: _loadFinance(),
+      future: _financeFuture,
       builder: (c, s) {
         if (s.hasError) {
           return Center(child: Text('Could not load reports: ${s.error}'));
@@ -197,6 +244,14 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
         return ListView(
           padding: const EdgeInsets.all(14),
           children: [
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: IconButton(
+                tooltip: _txt('تحديث', 'Yenile', 'Actualiser', 'Refresh'),
+                onPressed: _reloadFinance,
+                icon: const Icon(Icons.refresh),
+              ),
+            ),
             SegmentedButton<String>(
               segments: [
                 ButtonSegment(value: 'day', label: Text(tr('f_day'))),
