@@ -48,7 +48,9 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
     try {
       final ords = await db
           .from('orders')
-          .select('*, vehicles(plate_number, car_model)')
+          .select(
+            '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone)',
+          )
           .eq('car_wash_id', widget.washId)
           .eq('status', 'completed')
           .order('created_at', ascending: false);
@@ -106,6 +108,40 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
 
   String _dateKey(DateTime date) =>
       '${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}';
+
+  Future<void> _collectDebt(Map<String, dynamic> order) async {
+    final method = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Tahsilat Yöntemi'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'cash'),
+            child: const Text('Nakit'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'card'),
+            child: const Text('Kart'),
+          ),
+        ],
+      ),
+    );
+    if (method == null) return;
+    try {
+      await db
+          .from('orders')
+          .update({'payment_method': method, 'is_paid': true})
+          .eq('id', order['id'])
+          .eq('is_paid', false);
+      if (mounted) _reloadFinance();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
+  }
 
   Future<void> _closeDayDialog({
     required DateTime dayStart,
@@ -340,11 +376,21 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
         final closing = s.data!['closing'] as Map<String, dynamic>?;
 
         final list = allOrds.where((o) {
-          final rawDate = (o['completed_at'] ?? o['created_at'] ?? '')
-              .toString();
+          if (o['is_paid'] == false) return false;
+          final rawDate =
+              (o['paid_at'] ?? o['completed_at'] ?? o['created_at'] ?? '')
+                  .toString();
           final dt = DateTime.tryParse(rawDate)?.toLocal();
           return dt != null && !dt.isBefore(start);
         }).toList();
+        final debts = allOrds
+            .where(
+              (o) =>
+                  o['status'] == 'completed' &&
+                  o['payment_method'] == 'credit' &&
+                  o['is_paid'] == false,
+            )
+            .toList();
 
         final expList = allExps.where((e) {
           final dt = DateTime.tryParse((e['created_at'] ?? '').toString())
@@ -355,9 +401,9 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
         double cashTotal = 0, cardTotal = 0, expTotal = 0;
         for (final o in list) {
           final p = double.tryParse((o['total_price'] ?? 0).toString()) ?? 0;
-          if ((o['payment_method'] ?? 'cash') == 'card') {
+          if (o['payment_method'] == 'card') {
             cardTotal += p;
-          } else {
+          } else if (o['payment_method'] != 'credit') {
             cashTotal += p;
           }
         }
@@ -380,10 +426,22 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
             ),
             SegmentedButton<String>(
               segments: [
-                ButtonSegment(value: 'day', label: Text(tr('f_day'))),
-                ButtonSegment(value: 'week', label: Text(tr('f_week'))),
-                ButtonSegment(value: 'month', label: Text(tr('f_month'))),
-                ButtonSegment(value: 'year', label: Text(tr('f_year'))),
+                ButtonSegment(
+                  value: 'day',
+                  label: Text(tr('f_day'), maxLines: 1, softWrap: false),
+                ),
+                ButtonSegment(
+                  value: 'week',
+                  label: Text(tr('f_week'), maxLines: 1, softWrap: false),
+                ),
+                ButtonSegment(
+                  value: 'month',
+                  label: Text(tr('f_month'), maxLines: 1, softWrap: false),
+                ),
+                ButtonSegment(
+                  value: 'year',
+                  label: Text(tr('f_year'), maxLines: 1, softWrap: false),
+                ),
               ],
               selected: {period},
               onSelectionChanged: (v) => setState(() => period = v.first),
@@ -605,10 +663,46 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                 ),
               ),
             ],
+            if (debts.isNotEmpty) ...[
+              const Divider(height: 20),
+              const Text(
+                'Veresiye / Borçlar',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Color(0xFF0F2C59),
+                ),
+              ),
+              const SizedBox(height: 8),
+              ...debts.map((o) {
+                final v = o['vehicles'] ?? {};
+                final u = o['users'] ?? {};
+                return Card(
+                  color: Colors.orange.shade50,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ListTile(
+                    title: Text(
+                      '${v['plate_number'] ?? '—'} • ${o['total_price'] ?? 0} TRY',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    subtitle: Text(
+                      '${u['full_name'] ?? 'Müşteri'} • ${u['phone'] ?? '—'}\n'
+                      '${v['car_model'] ?? ''} • ${o['selected_service'] ?? ''}',
+                    ),
+                    isThreeLine: true,
+                    trailing: TextButton(
+                      onPressed: () => _collectDebt(o),
+                      child: const Text('Tahsil Et'),
+                    ),
+                  ),
+                );
+              }),
+            ],
             const Divider(height: 20),
             ...list.map((o) {
               final v = o['vehicles'] ?? {};
-              final isCard = (o['payment_method'] ?? 'cash') == 'card';
+              final u = o['users'] ?? {};
+              final isCard = o['payment_method'] == 'card';
               return Card(
                 margin: const EdgeInsets.only(bottom: 8),
                 child: ListTile(
@@ -625,6 +719,12 @@ class _OwnerReportsTabState extends State<OwnerReportsTab> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text((v['car_model'] ?? '').toString()),
+                      Text(
+                        '👤 ${u['full_name'] ?? 'Müşteri'}  •  📞 ${u['phone'] ?? '—'}',
+                      ),
+                      Text(
+                        '🧼 ${o['selected_service'] ?? ''}  •  ${o['payment_method'] == 'card' ? 'Kart' : 'Nakit'}',
+                      ),
                       OrderStageTimeline(order: o, lang: widget.lang),
                     ],
                   ),

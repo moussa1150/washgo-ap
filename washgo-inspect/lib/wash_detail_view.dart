@@ -8,11 +8,18 @@ import 'wash_track_tab.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
 import 'order_stage_timeline.dart';
+import 'car_catalog.dart';
 
 class WashDetailView extends StatefulWidget {
   final String lang;
   final Map<String, dynamic> wash;
-  const WashDetailView({super.key, required this.lang, required this.wash});
+  final int initialTab;
+  const WashDetailView({
+    super.key,
+    required this.lang,
+    required this.wash,
+    this.initialTab = 0,
+  });
   @override
   State<WashDetailView> createState() => _WashDetailViewState();
 }
@@ -23,6 +30,7 @@ class _WashDetailViewState extends State<WashDetailView> {
       phoneCtrl = TextEditingController(),
       plateCtrl = TextEditingController(),
       modelCtrl = TextEditingController(),
+      noteCtrl = TextEditingController(),
       addrCtrl = TextEditingController();
   String pCode = '+90',
       carType = 'sedan',
@@ -54,6 +62,7 @@ class _WashDetailViewState extends State<WashDetailView> {
     phoneCtrl.dispose();
     plateCtrl.dispose();
     modelCtrl.dispose();
+    noteCtrl.dispose();
     addrCtrl.dispose();
     super.dispose();
   }
@@ -193,6 +202,7 @@ class _WashDetailViewState extends State<WashDetailView> {
           'pickup_address': addrCtrl.text.trim(),
           'pickup_lat': pLat,
           'pickup_lng': pLng,
+          'customer_note': noteCtrl.text.trim(),
           'status': auto ? 'confirmed' : 'pending',
           'total_price': srvPrice,
           'total_cash_amount': srvPrice,
@@ -317,6 +327,24 @@ class _WashDetailViewState extends State<WashDetailView> {
               ),
             ),
           ),
+        TextField(
+          controller: plateCtrl,
+          textCapitalization: TextCapitalization.characters,
+          decoration: InputDecoration(
+            labelText: tr('plate'),
+            filled: true,
+            fillColor: Colors.white,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+        ),
+        const SizedBox(height: 10),
+        CarBrandModelFields(
+          initialValue: modelCtrl.text,
+          lang: widget.lang,
+          onChanged: (value) => modelCtrl.text = value,
+          onSuggestedType: (value) => setState(() => carType = value),
+        ),
+        const SizedBox(height: 12),
         SegmentedButton<String>(
           segments: [
             ButtonSegment(
@@ -365,45 +393,6 @@ class _WashDetailViewState extends State<WashDetailView> {
             onChanged: (v) => setState(() => selectedSrvName = v),
           ),
         const SizedBox(height: 12),
-        OutlinedButton.icon(
-          icon: const Icon(Icons.access_time, color: Color(0xFF0F2C59)),
-          label: Text(
-            selectedTime ?? tr('pick_time'),
-            style: const TextStyle(
-              fontWeight: FontWeight.bold,
-              color: Color(0xFF0F2C59),
-            ),
-          ),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 13),
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-            ),
-          ),
-          onPressed: () async {
-            final d = await showDatePicker(
-              context: context,
-              initialDate: DateTime.now(),
-              firstDate: DateTime.now(),
-              lastDate: DateTime.now().add(const Duration(days: 30)),
-            );
-            if (d == null || !mounted) {
-              return;
-            }
-            final t = await showTimePicker(
-              context: context,
-              initialTime: TimeOfDay.now(),
-            );
-            if (t != null && mounted) {
-              setState(
-                () => selectedTime =
-                    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${t.format(context)}',
-              );
-            }
-          },
-        ),
-        const SizedBox(height: 12),
         SegmentedButton<String>(
           segments: [
             ButtonSegment(
@@ -441,17 +430,43 @@ class _WashDetailViewState extends State<WashDetailView> {
           ),
         ],
         const SizedBox(height: 12),
-        TextField(
-          controller: plateCtrl,
-          textCapitalization: TextCapitalization.characters,
-          decoration: InputDecoration(
-            labelText: tr('plate'),
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.access_time, color: Color(0xFF0F2C59)),
+          label: Text(
+            selectedTime ?? tr('pick_time'),
+            style: const TextStyle(
+              fontWeight: FontWeight.bold,
+              color: Color(0xFF0F2C59),
+            ),
           ),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 13),
+            backgroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+          onPressed: () async {
+            final d = await showDatePicker(
+              context: context,
+              initialDate: DateTime.now(),
+              firstDate: DateTime.now(),
+              lastDate: DateTime.now().add(const Duration(days: 30)),
+            );
+            if (d == null || !mounted) return;
+            final t = await showTimePicker(
+              context: context,
+              initialTime: TimeOfDay.now(),
+            );
+            if (t != null && mounted) {
+              setState(
+                () => selectedTime =
+                    '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')} ${t.format(context)}',
+              );
+            }
+          },
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
         TextField(
           controller: nameCtrl,
           decoration: InputDecoration(
@@ -470,9 +485,10 @@ class _WashDetailViewState extends State<WashDetailView> {
         ),
         const SizedBox(height: 10),
         TextField(
-          controller: modelCtrl,
+          controller: noteCtrl,
+          maxLines: 3,
           decoration: InputDecoration(
-            labelText: tr('model'),
+            labelText: 'Müşteri Notu (İsteğe bağlı)',
             filled: true,
             fillColor: Colors.white,
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -611,6 +627,17 @@ class _WashDetailViewState extends State<WashDetailView> {
                           ),
                         ),
                       ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        '🏪 ${widget.wash['name'] ?? ''}',
+                        style: const TextStyle(
+                          color: Colors.blueGrey,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 6),
                     Text(
                       stLabel,
@@ -656,7 +683,6 @@ class _WashDetailViewState extends State<WashDetailView> {
   @override
   Widget build(BuildContext context) {
     final cnt = (widget.wash['rating_count'] ?? 0) as int;
-    final rat = (widget.wash['rating'] ?? 5.0).toDouble();
     final myBookingsLbl = widget.lang == 'ar'
         ? 'حجوزاتي'
         : widget.lang == 'tr'
@@ -672,6 +698,7 @@ class _WashDetailViewState extends State<WashDetailView> {
         : savedUpperPlate;
     return DefaultTabController(
       length: 3,
+      initialIndex: widget.initialTab,
       child: Scaffold(
         appBar: AppBar(
           title: Text(
@@ -692,10 +719,9 @@ class _WashDetailViewState extends State<WashDetailView> {
             WashTrackTab(
               lang: widget.lang,
               washId: widget.wash['id'].toString(),
+              washName: (widget.wash['name'] ?? '').toString(),
               savedPhone: curPhone,
               savedPlate: curPlate,
-              oldRating: rat,
-              oldCount: cnt,
             ),
           ],
         ),

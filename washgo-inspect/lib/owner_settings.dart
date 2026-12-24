@@ -7,6 +7,8 @@ import 'lang.dart';
 import 'session_helper.dart';
 import 'screens.dart';
 import 'storage_helper.dart';
+import 'owner_offers.dart';
+import 'owner_complaints.dart';
 
 class OwnerSettingsTab extends StatefulWidget {
   final String lang, washId;
@@ -482,6 +484,47 @@ class _OwnerSettingsTabState extends State<OwnerSettingsTab> {
       body: ListView(
         padding: const EdgeInsets.all(14),
         children: [
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.local_offer_outlined),
+                  title: Text(tr('t_off')),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => Scaffold(
+                        appBar: AppBar(title: Text(tr('t_off'))),
+                        body: OwnerOffersTab(
+                          lang: widget.lang,
+                          washId: widget.washId,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (perms['complaints'] == true)
+                  ListTile(
+                    leading: const Icon(Icons.report_problem_outlined),
+                    title: Text(tr('t_cmp')),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => Scaffold(
+                          appBar: AppBar(title: Text(tr('t_cmp'))),
+                          body: OwnerComplaintsTab(
+                            lang: widget.lang,
+                            washId: widget.washId,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
           Center(
             child: Column(
               children: [

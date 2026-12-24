@@ -1,4 +1,7 @@
 import 'package:material_ui/material_ui.dart';
+
+import 'car_catalog.dart';
+
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -11,6 +14,9 @@ import 'wa_helper.dart';
 import 'offline_sync_service.dart';
 import 'session_helper.dart';
 import 'storage_helper.dart';
+import 'washgo_alerts.dart';
+
+import 'dart:async';
 
 class CustomerView extends StatefulWidget {
   final String lang;
@@ -29,6 +35,8 @@ class _CustomerViewState extends State<CustomerView> {
   String? lastWashId, lastWashName, lastSrvName, lastCarType, lastLoyaltyText;
   String savedPhone = '', savedPlate = '', savedName = '', savedModel = '';
   List<Map<String, dynamic>> allWashes = [];
+  List<Map<String, dynamic>> activeOrders = [];
+  RealtimeChannel? _customerOrdersChannel;
   String tr(String k) => L.t(widget.lang, k);
 
   @override
@@ -59,6 +67,8 @@ class _CustomerViewState extends State<CustomerView> {
   @override
   void dispose() {
     searchCtrl.dispose();
+    final channel = _customerOrdersChannel;
+    if (channel != null) unawaited(db.removeChannel(channel));
     super.dispose();
   }
 
@@ -113,6 +123,7 @@ class _CustomerViewState extends State<CustomerView> {
         });
       }
       _loadPoints();
+      await _loadCustomerActiveOrders();
     } catch (e) {
       final cachedWashes = OfflineSyncService.readCachedList('car_washes');
       final offline =
@@ -141,6 +152,86 @@ class _CustomerViewState extends State<CustomerView> {
       }
     }
     _loadLocation();
+  }
+
+  Future<void> _loadCustomerActiveOrders() async {
+    if (savedPhone.isEmpty) return;
+    try {
+      final customer = await db
+          .from('users')
+          .select('id')
+          .eq('phone', savedPhone)
+          .maybeSingle();
+      if (customer == null) return;
+      _customerOrdersChannel ??= db
+          .channel('customer-orders-${customer['id']}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'orders',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'customer_id',
+              value: customer['id'].toString(),
+            ),
+            callback: (payload) {
+              final newStatus = payload.newRecord['status'];
+              final oldStatus = payload.oldRecord['status'];
+              if (newStatus != oldStatus &&
+                  ['confirmed', 'washing', 'ready'].contains(newStatus)) {
+                unawaited(
+                  WashGoAlerts.notify(
+                    title: 'WashGo • Sipariş güncellendi',
+                    body: switch (newStatus) {
+                      'confirmed' => 'Randevunuz onaylandı.',
+                      'washing' => 'Aracınız yıkanmaya başladı.',
+                      _ => 'Aracınız hazır.',
+                    },
+                  ).catchError((error) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('$error'),
+                          backgroundColor: Colors.red,
+                        ),
+                      );
+                    }
+                  }),
+                );
+              }
+              _loadCustomerActiveOrders();
+            },
+          )
+          .subscribe();
+      final rows = await db
+          .from('orders')
+          .select(
+            '*, vehicles(plate_number, car_model), car_washes(id, name, address, rating, rating_count, services_json, auto_accept_orders, is_busy)',
+          )
+          .eq('customer_id', customer['id'])
+          .inFilter('status', [
+            'pending',
+            'confirmed',
+            'waiting',
+            'washing',
+            'ready',
+          ])
+          .order('created_at', ascending: false);
+      final orders = List<Map<String, dynamic>>.from(rows)
+          .where(
+            (order) =>
+                order['scheduled_time'] != null ||
+                ['washing', 'ready'].contains(order['status']),
+          )
+          .toList();
+      if (mounted) setState(() => activeOrders = orders);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$error'), backgroundColor: Colors.red),
+        );
+      }
+    }
   }
 
   Future<void> _loadLocation() async {
@@ -240,6 +331,7 @@ class _CustomerViewState extends State<CustomerView> {
     final phoneCtrl = TextEditingController(text: savedPhone);
     final plateCtrl = TextEditingController(text: savedPlate);
     final modelCtrl = TextEditingController(text: savedModel);
+    final noteCtrl = TextEditingController();
     String selSrv = (selected['name'] ?? '').toString();
     num selPrice =
         num.tryParse(
@@ -305,33 +397,49 @@ class _CustomerViewState extends State<CustomerView> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: plateCtrl,
-                        textCapitalization: TextCapitalization.characters,
-                        decoration: InputDecoration(
-                          labelText: tr('plate'),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
+                TextField(
+                  controller: plateCtrl,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    labelText: tr('plate'),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: modelCtrl,
-                        decoration: InputDecoration(
-                          labelText: tr('model'),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                        ),
-                      ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                CarBrandModelFields(
+                  initialValue: modelCtrl.text,
+                  lang: widget.lang,
+                  onChanged: (value) => modelCtrl.text = value,
+                  onSuggestedType: (value) => setModalState(() {
+                    selType = value;
+                    final found = srvs
+                        .where((e) => e['name'] == selSrv)
+                        .toList();
+                    if (found.isNotEmpty) {
+                      selPrice =
+                          num.tryParse(
+                            ((selType == 'suv'
+                                        ? found.first['price_suv']
+                                        : found.first['price_sedan']) ??
+                                    0)
+                                .toString(),
+                          ) ??
+                          selPrice;
+                    }
+                  }),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 2,
+                  decoration: InputDecoration(
+                    labelText: 'Müşteri Notu (İsteğe bağlı)',
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                  ],
+                  ),
                 ),
                 const SizedBox(height: 10),
                 SegmentedButton<String>(
@@ -498,6 +606,7 @@ class _CustomerViewState extends State<CustomerView> {
                                 'order_type': 'in_shop',
                                 'selected_service': selSrv,
                                 'scheduled_time': selTime,
+                                'customer_note': noteCtrl.text.trim(),
                                 'status': auto ? 'confirmed' : 'pending',
                                 'total_price': selPrice,
                                 'total_cash_amount': selPrice,
@@ -557,6 +666,7 @@ class _CustomerViewState extends State<CustomerView> {
       phoneCtrl.dispose();
       plateCtrl.dispose();
       modelCtrl.dispose();
+      noteCtrl.dispose();
     });
   }
 
@@ -573,6 +683,83 @@ class _CustomerViewState extends State<CustomerView> {
       return double.infinity;
     }
     return Geolocator.distanceBetween(latitude, longitude, lat, lng) / 1000.0;
+  }
+
+  Widget _activeOrdersCard() {
+    if (activeOrders.isEmpty) return const SizedBox.shrink();
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFFE6F4FA), Colors.white],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF00A8E8)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.06),
+            blurRadius: 10,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Aktif Siparişlerim ve Randevularım',
+            style: TextStyle(
+              color: Color(0xFF0F2C59),
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          for (final order in activeOrders)
+            Builder(
+              builder: (context) {
+                final wash = order['car_washes'] is Map
+                    ? Map<String, dynamic>.from(order['car_washes'] as Map)
+                    : <String, dynamic>{};
+                final vehicle = order['vehicles'] is Map
+                    ? Map<String, dynamic>.from(order['vehicles'] as Map)
+                    : <String, dynamic>{};
+                final status = (order['status'] ?? '').toString();
+                final detail = order['scheduled_time'] != null
+                    ? '🕒 ${order['scheduled_time']}'
+                    : status == 'washing'
+                    ? '🧼 Yıkanıyor'
+                    : status == 'ready'
+                    ? '✅ Hazır'
+                    : status == 'pending'
+                    ? 'Onay Bekliyor'
+                    : 'Bekliyor';
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '🏪 ${wash['name'] ?? ''}',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text('${vehicle['plate_number'] ?? '—'} • $detail'),
+                  trailing: const Icon(Icons.arrow_forward_ios, size: 16),
+                  onTap: wash['id'] == null
+                      ? null
+                      : () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => WashDetailView(
+                              lang: widget.lang,
+                              wash: wash,
+                              initialTab: 2,
+                            ),
+                          ),
+                        ),
+                );
+              },
+            ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -603,12 +790,31 @@ class _CustomerViewState extends State<CustomerView> {
       appBar: AppBar(
         title: Text(tr('nearby')),
         actions: [
+          IconButton(
+            tooltip: 'Bildirimleri Aç',
+            icon: const Icon(Icons.notifications_active_outlined),
+            onPressed: () async {
+              try {
+                await WashGoAlerts.requestPermission();
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('$error'),
+                      backgroundColor: Colors.red,
+                    ),
+                  );
+                }
+              }
+            },
+          ),
           IconButton(icon: const Icon(Icons.logout), onPressed: _custLogout),
         ],
       ),
       body: Column(
         children: [
           OfflineSyncBanner(lang: widget.lang),
+          _activeOrdersCard(),
           if (savedPhone.isNotEmpty && lastWashId != null)
             Container(
               margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),

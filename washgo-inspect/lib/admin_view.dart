@@ -183,10 +183,11 @@ class _AdminViewState extends State<AdminView> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        centerTitle: false,
         title: Text(
           _txt(
             'لوحة تحكم الإدارة',
-            'Yönetim Paneli (Admin)',
+            'Yönetim Paneli',
             'Administration',
             'Admin Dashboard',
           ),
@@ -229,7 +230,6 @@ class _AdminViewState extends State<AdminView> {
           final washes = _readRows(data, 'washes');
           final orders = _readRows(data, 'orders');
           final complaints = _readRows(data, 'complaints');
-          final usersCnt = data['users_cnt'] as int;
           final washNames = {
             for (final wash in washes)
               wash['id'].toString(): (wash['name'] ?? '').toString(),
@@ -291,18 +291,6 @@ class _AdminViewState extends State<AdminView> {
                         ),
                         '$pendingCount',
                         Colors.orange.shade800,
-                        statWidth,
-                      ),
-                      _statBox(
-                        _txt('الطلبات', 'Siparişler', 'Commandes', 'Orders'),
-                        '${completedOrders.length}',
-                        const Color(0xFF00A8E8),
-                        statWidth,
-                      ),
-                      _statBox(
-                        _txt('الزبائن', 'Müşteriler', 'Clients', 'Users'),
-                        '$usersCnt',
-                        Colors.teal.shade700,
                         statWidth,
                       ),
                     ],
@@ -423,14 +411,6 @@ class _AdminViewState extends State<AdminView> {
                           style: const TextStyle(
                             fontSize: 12.5,
                             color: Colors.blueGrey,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '📞 ${w['owner_phone'] ?? ''}',
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         const SizedBox(height: 4),

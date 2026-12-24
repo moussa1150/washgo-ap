@@ -6,13 +6,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'lang.dart';
+import 'car_catalog.dart';
 import 'owner_settings.dart';
 import 'owner_reports.dart';
-import 'owner_offers.dart';
-import 'owner_complaints.dart';
 import 'wa_helper.dart';
 import 'offline_sync_service.dart';
 import 'order_stage_timeline.dart';
+import 'washgo_alerts.dart';
 
 class OwnerView extends StatefulWidget {
   final String lang, washId;
@@ -36,11 +36,16 @@ class _OwnerViewState extends State<OwnerView> {
       noteCtrl = TextEditingController();
   String pCode = '+90', carType = 'sedan', washName = '';
   bool saving = false, loaded = false;
+  bool _registeringInSheet = false;
   String? loadError;
+  String? _debtWarning;
   Timer? _lookupTimer;
+  Timer? _debtLookupTimer;
   Timer? _elapsedTimer;
   final ValueNotifier<int> _elapsedRevision = ValueNotifier(0);
   int _lookupRevision = 0;
+  int _debtLookupRevision = 0;
+  RealtimeChannel? _ordersChannel;
   Map<String, dynamic>? foundCar, selectedSrv;
   List<Map<String, dynamic>> services = [];
   Map<String, dynamic> perms = {
@@ -76,14 +81,45 @@ class _OwnerViewState extends State<OwnerView> {
       const Duration(minutes: 1),
       (_) => _elapsedRevision.value++,
     );
+    _ordersChannel = db
+        .channel('owner-orders-${widget.washId}')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'orders',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'car_wash_id',
+            value: widget.washId,
+          ),
+          callback: (payload) {
+            if (!mounted) return;
+            setState(() {});
+            final order = payload.newRecord;
+            if (order['scheduled_time'] != null &&
+                order['status'] == 'pending') {
+              unawaited(
+                WashGoAlerts.notify(
+                  title: 'WashGo • Yeni randevu',
+                  body:
+                      '${order['scheduled_time']} tarihinde yeni randevu var.',
+                ).catchError(_showDatabaseError),
+              );
+            }
+          },
+        )
+        .subscribe();
     _loadWash();
   }
 
   @override
   void dispose() {
     _lookupTimer?.cancel();
+    _debtLookupTimer?.cancel();
     _elapsedTimer?.cancel();
     _elapsedRevision.dispose();
+    final channel = _ordersChannel;
+    if (channel != null) unawaited(db.removeChannel(channel));
     pCtrl.dispose();
     mCtrl.dispose();
     phCtrl.dispose();
@@ -132,7 +168,11 @@ class _OwnerViewState extends State<OwnerView> {
     _lookupTimer?.cancel();
     final revision = ++_lookupRevision;
     final value = phCtrl.text;
-    if (value.trim().length < 7) return;
+    if (value.trim().length < 7) {
+      _scheduleDebtLookup(phone: value);
+      return;
+    }
+    _scheduleDebtLookup(phone: value);
     _lookupTimer = Timer(
       const Duration(milliseconds: 350),
       () => _lookupPhone(value, revision),
@@ -142,11 +182,69 @@ class _OwnerViewState extends State<OwnerView> {
   void _schedulePlateLookup(String value) {
     _lookupTimer?.cancel();
     final revision = ++_lookupRevision;
-    if (value.trim().length < 4) return;
+    if (value.trim().length < 4) {
+      _scheduleDebtLookup(plate: value);
+      return;
+    }
+    _scheduleDebtLookup(plate: value);
     _lookupTimer = Timer(
       const Duration(milliseconds: 350),
       () => _lookupPlate(value, revision),
     );
+  }
+
+  void _scheduleDebtLookup({String? plate, String? phone}) {
+    _debtLookupTimer?.cancel();
+    final revision = ++_debtLookupRevision;
+    final plateValue = plate?.trim().toUpperCase();
+    final phoneValue = phone?.trim();
+    if ((plateValue?.length ?? 0) < 4 && (phoneValue?.length ?? 0) < 7) {
+      if (mounted) setState(() => _debtWarning = null);
+      return;
+    }
+    _debtLookupTimer = Timer(const Duration(milliseconds: 400), () {
+      _lookupDebts(plate: plateValue, phone: phoneValue, revision: revision);
+    });
+  }
+
+  Future<void> _lookupDebts({
+    String? plate,
+    String? phone,
+    required int revision,
+  }) async {
+    try {
+      var query = db
+          .from('orders')
+          .select(
+            'total_price, vehicles(plate_number), users!orders_customer_id_fkey(phone)',
+          )
+          .eq('car_wash_id', widget.washId)
+          .eq('payment_method', 'credit')
+          .eq('is_paid', false)
+          .eq('status', 'completed');
+      if (plate != null && plate.length >= 4) {
+        query = query.eq('vehicles.plate_number', plate);
+      } else if (phone != null && phone.length >= 7) {
+        query = query.eq('users.phone', WaHelper.formatFull(pCode, phone));
+      } else {
+        return;
+      }
+      final rows = await query;
+      if (revision != _debtLookupRevision) return;
+      final amount = rows.fold<double>(
+        0,
+        (sum, row) =>
+            sum + (double.tryParse((row['total_price'] ?? 0).toString()) ?? 0),
+      );
+      if (!mounted) return;
+      setState(() {
+        _debtWarning = amount > 0
+            ? '⚠️ Ödenmemiş müşteri borcu: ${amount.toStringAsFixed(2)} TRY'
+            : null;
+      });
+    } catch (error) {
+      if (revision == _debtLookupRevision) _showDatabaseError(error);
+    }
   }
 
   Future<void> _lookupPlate(String v, int revision) async {
@@ -278,6 +376,10 @@ class _OwnerViewState extends State<OwnerView> {
         nCtrl.clear();
         noteCtrl.clear();
         setState(() => foundCar = null);
+        if (_registeringInSheet && mounted) {
+          _registeringInSheet = false;
+          Navigator.of(context).pop();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -351,6 +453,19 @@ class _OwnerViewState extends State<OwnerView> {
                 ),
               ),
             ),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.account_balance_wallet_outlined),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.orange.shade800,
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              onPressed: () => Navigator.pop(dCtx, 'credit'),
+              label: const Text(
+                'Veresiye / Borç',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+            ),
           ],
         ),
       ),
@@ -359,10 +474,58 @@ class _OwnerViewState extends State<OwnerView> {
     await _runDatabaseAction(() async {
       await db
           .from('orders')
-          .update({'status': 'completed', 'payment_method': method})
+          .update({
+            'status': 'completed',
+            'payment_method': method,
+            'is_paid': method != 'credit',
+          })
           .eq('id', o['id']);
       if (mounted) setState(() {});
     });
+  }
+
+  Future<void> _markReady(
+    Map<String, dynamic> order, {
+    required bool sendWhatsApp,
+  }) async {
+    await _runDatabaseAction(() async {
+      await db.from('orders').update({'status': 'ready'}).eq('id', order['id']);
+      if (!mounted) return;
+      setState(() {});
+      if (!sendWhatsApp) return;
+      final users = order['users'] ?? {};
+      final vehicle = order['vehicles'] ?? {};
+      final phone = (users['phone'] ?? order['customer_phone'] ?? '')
+          .toString()
+          .replaceAll(RegExp(r'[^0-9]'), '');
+      if (phone.isEmpty) return;
+      await WaHelper.sendRawWhatsApp(
+        phone: phone,
+        text: 'WashGo ($washName): ${vehicle['plate_number'] ?? ''} ✅ Hazır',
+        context: context,
+      );
+    });
+  }
+
+  Future<void> _sendTrackingLink(Map<String, dynamic> order) async {
+    final users = order['users'] ?? {};
+    final vehicle = order['vehicles'] ?? {};
+    final phone = (users['phone'] ?? order['customer_phone'] ?? '')
+        .toString()
+        .replaceAll(RegExp(r'[^0-9]'), '');
+    if (phone.isEmpty) {
+      _showDatabaseError(StateError('Müşteri telefon numarası bulunamadı.'));
+      return;
+    }
+    final url = Uri.https('moussa1150.github.io', '/washgo-ap/', {
+      'track': order['id'].toString(),
+    });
+    await WaHelper.sendRawWhatsApp(
+      phone: phone,
+      text:
+          'WashGo ($washName): ${vehicle['plate_number'] ?? ''} araç durumunuzu takip edin: $url',
+      context: context,
+    );
   }
 
   Future<void> _deleteOrCancelOrder(Map<String, dynamic> o) async {
@@ -541,15 +704,11 @@ class _OwnerViewState extends State<OwnerView> {
                 ),
               ),
               const SizedBox(height: 12),
-              TextField(
-                controller: mCtrl,
-                decoration: InputDecoration(
-                  labelText: tr('model'),
-                  prefixIcon: const Icon(Icons.car_repair),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
+              CarBrandModelFields(
+                initialValue: mCtrl.text,
+                lang: widget.lang,
+                onChanged: (value) => mCtrl.text = value,
+                onSuggestedType: (value) => setState(() => carType = value),
               ),
               const SizedBox(height: 12),
               TextField(
@@ -596,6 +755,23 @@ class _OwnerViewState extends State<OwnerView> {
                       .toList(),
                   onChanged: (v) => setState(() => selectedSrv = v),
                 ),
+              if (_debtWarning != null)
+                Container(
+                  margin: const EdgeInsets.only(top: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.red.shade300),
+                  ),
+                  child: Text(
+                    _debtWarning!,
+                    style: TextStyle(
+                      color: Colors.red.shade900,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
               const SizedBox(height: 18),
               ElevatedButton.icon(
                 icon: const Icon(Icons.add_circle_outline),
@@ -632,6 +808,7 @@ class _OwnerViewState extends State<OwnerView> {
     final note = (o['car_notes'] ?? v['permanent_notes'] ?? '')
         .toString()
         .trim();
+    final customerNote = (o['customer_note'] ?? '').toString().trim();
     final stColor = st == 'pending' || st == 'waiting'
         ? Colors.orange
         : st == 'washing'
@@ -728,6 +905,22 @@ class _OwnerViewState extends State<OwnerView> {
                   fontSize: 12.5,
                   fontWeight: FontWeight.bold,
                   color: Colors.orange.shade900,
+                ),
+              ),
+            ),
+          if (customerNote.isNotEmpty)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFEAF4FF),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '🗒️ Müşteri Notu: $customerNote',
+                style: const TextStyle(
+                  color: Color(0xFF0F2C59),
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
@@ -918,6 +1111,12 @@ class _OwnerViewState extends State<OwnerView> {
                   onPressed: () => _uploadPhoto(o['id'], 'photo_after_url'),
                 ),
               ],
+              if (st == 'confirmed' || st == 'washing' || st == 'ready')
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.link, size: 17),
+                  onPressed: () => _sendTrackingLink(o),
+                  label: const Text('Takip Linki Gönder'),
+                ),
               if (st == 'washing')
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
@@ -927,23 +1126,19 @@ class _OwnerViewState extends State<OwnerView> {
                       vertical: 10,
                     ),
                   ),
-                  onPressed: () => _runDatabaseAction(() async {
-                    await db
-                        .from('orders')
-                        .update({'status': 'ready'})
-                        .eq('id', o['id']);
-                    if (!mounted) return;
-                    setState(() {});
-                    final ph = customerPhone.replaceAll(RegExp(r'[^0-9]'), '');
-                    if (ph.isNotEmpty) {
-                      final msg = 'WashGo ($washName): $plate ✅';
-                      await WaHelper.sendRawWhatsApp(
-                        phone: ph,
-                        text: msg,
-                        context: context,
-                      );
-                    }
-                  }),
+                  onPressed: () => _markReady(o, sendWhatsApp: false),
+                  child: Text(tr('ready_wo_whatsapp')),
+                ),
+              if (st == 'washing')
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: Colors.green.shade800,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
+                    ),
+                  ),
+                  onPressed: () => _markReady(o, sendWhatsApp: true),
                   child: Text(tr('ready_w')),
                 ),
               if (st == 'ready')
@@ -1012,6 +1207,9 @@ class _OwnerViewState extends State<OwnerView> {
         }
         if (!s.hasData) return const Center(child: CircularProgressIndicator());
         final orders = s.data as List;
+        final pendingCount = orders
+            .where((o) => o['status'] == 'pending')
+            .length;
         if (orders.isEmpty) {
           return Center(
             child: Text(
@@ -1022,11 +1220,97 @@ class _OwnerViewState extends State<OwnerView> {
         }
         return ListView.builder(
           padding: const EdgeInsets.all(14),
-          itemCount: orders.length,
-          itemBuilder: (ctx, i) =>
-              _buildOrderCard(Map<String, dynamic>.from(orders[i])),
+          itemCount: orders.length + (pendingCount > 0 ? 1 : 0),
+          itemBuilder: (ctx, i) {
+            if (pendingCount > 0 && i == 0) {
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: Colors.red.shade300),
+                ),
+                child: Text(
+                  '🔔 $pendingCount yeni randevu onay bekliyor',
+                  style: TextStyle(
+                    color: Colors.red.shade900,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              );
+            }
+            final index = i - (pendingCount > 0 ? 1 : 0);
+            return _buildOrderCard(Map<String, dynamic>.from(orders[index]));
+          },
         );
       },
+    );
+  }
+
+  Widget _buildKanbanColumn({
+    required String title,
+    required List<Map<String, dynamic>> active,
+    required List<Map<String, dynamic>> ready,
+    required bool showReadySection,
+  }) {
+    return SizedBox(
+      width: 340,
+      child: Column(
+        children: [
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.fromLTRB(8, 8, 8, 4),
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F2C59),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              '$title (${active.length + ready.length})',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 112),
+              children: [
+                for (final order in active) _buildOrderCard(order),
+                if (showReadySection) ...[
+                  Container(
+                    margin: const EdgeInsets.symmetric(vertical: 8),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.green.shade50,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '✅ Hazır (${ready.length})',
+                      style: TextStyle(
+                        color: Colors.green.shade900,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  for (final order in ready) _buildOrderCard(order),
+                ],
+                if (active.isEmpty && ready.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Text(
+                      tr('no_orders'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.blueGrey),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1039,7 +1323,7 @@ class _OwnerViewState extends State<OwnerView> {
           )
           .eq('car_wash_id', widget.washId)
           .not('status', 'in', '("completed","rejected")')
-          .order('created_at', ascending: false),
+          .order('created_at', ascending: true),
       builder: (c, s) {
         if (s.hasError) {
           return Center(child: Text('Could not load orders: ${s.error}'));
@@ -1054,23 +1338,107 @@ class _OwnerViewState extends State<OwnerView> {
                   o['status'] == 'washing' ||
                   o['status'] == 'ready',
             )
+            .map((row) => Map<String, dynamic>.from(row))
             .toList();
-        if (orders.isEmpty) {
-          return Center(
-            child: Text(
-              tr('no_orders'),
-              style: const TextStyle(color: Colors.blueGrey, fontSize: 16),
-            ),
-          );
-        }
-        return ListView.builder(
-          padding: const EdgeInsets.all(14),
-          itemCount: orders.length,
-          itemBuilder: (ctx, i) =>
-              _buildOrderCard(Map<String, dynamic>.from(orders[i])),
+        final waiting =
+            orders
+                .where(
+                  (o) => o['status'] == 'confirmed' || o['status'] == 'waiting',
+                )
+                .toList()
+              ..sort((a, b) {
+                final first = DateTime.tryParse(
+                  (a['waiting_at'] ?? a['created_at'] ?? '').toString(),
+                );
+                final second = DateTime.tryParse(
+                  (b['waiting_at'] ?? b['created_at'] ?? '').toString(),
+                );
+                if (first == null) return second == null ? 0 : -1;
+                if (second == null) return 1;
+                return first.compareTo(second);
+              });
+        final washing = orders.where((o) => o['status'] == 'washing').toList()
+          ..sort((a, b) {
+            final first = DateTime.tryParse(
+              (a['started_at'] ?? a['created_at'] ?? '').toString(),
+            );
+            final second = DateTime.tryParse(
+              (b['started_at'] ?? b['created_at'] ?? '').toString(),
+            );
+            return (second ?? DateTime(0)).compareTo(first ?? DateTime(0));
+          });
+        final ready = orders.where((o) => o['status'] == 'ready').toList()
+          ..sort((a, b) {
+            final first = DateTime.tryParse(
+              (a['ready_at'] ?? a['created_at'] ?? '').toString(),
+            );
+            final second = DateTime.tryParse(
+              (b['ready_at'] ?? b['created_at'] ?? '').toString(),
+            );
+            return (first ?? DateTime(0)).compareTo(second ?? DateTime(0));
+          });
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildKanbanColumn(
+                title: '⏳ Bekliyor',
+                active: waiting,
+                ready: const [],
+                showReadySection: false,
+              ),
+              _buildKanbanColumn(
+                title: '🧼 Yıkanıyor & ✅ Hazır',
+                active: washing,
+                ready: ready,
+                showReadySection: true,
+              ),
+            ],
+          ),
         );
       },
     );
+  }
+
+  Future<void> _showRegisterSheet() async {
+    _registeringInSheet = true;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SizedBox(
+        height: MediaQuery.of(sheetContext).size.height * 0.88,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 12, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr('t_reg'),
+                      style: const TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(child: _buildRegisterTab()),
+          ],
+        ),
+      ),
+    ).whenComplete(() => _registeringInSheet = false);
   }
 
   @override
@@ -1093,12 +1461,25 @@ class _OwnerViewState extends State<OwnerView> {
       );
     }
     final tabs = <Tab>[], views = <Widget>[];
-    if (perms['reg'] == true) {
-      tabs.add(Tab(text: tr('t_reg')));
-      views.add(_buildRegisterTab());
-    }
     if (perms['ord'] == true) {
-      tabs.add(Tab(text: tr('t_apt')));
+      tabs.add(
+        Tab(
+          child: FutureBuilder(
+            future: db
+                .from('orders')
+                .select('id')
+                .eq('car_wash_id', widget.washId)
+                .not('scheduled_time', 'is', null)
+                .eq('status', 'pending'),
+            builder: (context, snapshot) {
+              final count = snapshot.data is List
+                  ? (snapshot.data as List).length
+                  : 0;
+              return Text(count > 0 ? 'Randevular ($count)' : tr('t_apt'));
+            },
+          ),
+        ),
+      );
       views.add(_buildAppointmentsTab());
       tabs.add(Tab(text: tr('t_ord')));
       views.add(_buildOrdersTab());
@@ -1107,21 +1488,18 @@ class _OwnerViewState extends State<OwnerView> {
       tabs.add(Tab(text: tr('t_rep')));
       views.add(OwnerReportsTab(lang: widget.lang, washId: widget.washId));
     }
-    if (perms['offers'] == true) {
-      tabs.add(Tab(text: tr('t_off')));
-      views.add(OwnerOffersTab(lang: widget.lang, washId: widget.washId));
-    }
-    if (perms['complaints'] == true) {
-      tabs.add(Tab(text: tr('t_cmp')));
-      views.add(OwnerComplaintsTab(lang: widget.lang, washId: widget.washId));
-    }
-
     return DefaultTabController(
       length: tabs.length,
       child: Scaffold(
         appBar: AppBar(
           title: Text(washName.isEmpty ? tr('owner') : washName),
           actions: [
+            IconButton(
+              tooltip: 'Bildirimleri Aç',
+              icon: const Icon(Icons.notifications_active_outlined),
+              onPressed: () =>
+                  _runDatabaseAction(WashGoAlerts.requestPermission),
+            ),
             IconButton(
               icon: const Icon(Icons.refresh),
               onPressed: () => setState(() {}),
@@ -1142,6 +1520,27 @@ class _OwnerViewState extends State<OwnerView> {
           ],
           bottom: TabBar(isScrollable: true, tabs: tabs),
         ),
+        floatingActionButton: perms['reg'] == true
+            ? FloatingActionButton(
+                tooltip: tr('t_reg'),
+                onPressed: _showRegisterSheet,
+                child: const Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(Icons.directions_car, size: 29),
+                    Positioned(
+                      top: -7,
+                      right: -9,
+                      child: CircleAvatar(
+                        radius: 9,
+                        backgroundColor: Colors.red,
+                        child: Icon(Icons.add, size: 14, color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            : null,
         body: Column(
           children: [
             OfflineSyncBanner(lang: widget.lang),

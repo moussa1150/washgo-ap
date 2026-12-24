@@ -7,16 +7,14 @@ import 'storage_helper.dart';
 
 class WashTrackTab extends StatefulWidget {
   final String lang, washId, savedPhone, savedPlate;
-  final double oldRating;
-  final int oldCount;
+  final String washName;
   const WashTrackTab({
     super.key,
     required this.lang,
     required this.washId,
+    this.washName = '',
     this.savedPhone = '',
     this.savedPlate = '',
-    this.oldRating = 5.0,
-    this.oldCount = 0,
   });
   @override
   State<WashTrackTab> createState() => _WashTrackTabState();
@@ -88,22 +86,10 @@ class _WashTrackTabState extends State<WashTrackTab> {
                   : () async {
                       setS(() => sending = true);
                       try {
-                        final newCnt = widget.oldCount + 1;
-                        final newRat =
-                            (((widget.oldRating * widget.oldCount) + stars) /
-                                    newCnt)
-                                .toStringAsFixed(1);
-                        await db
-                            .from('car_washes')
-                            .update({
-                              'rating': double.parse(newRat),
-                              'rating_count': newCnt,
-                            })
-                            .eq('id', widget.washId);
-                        await db
-                            .from('orders')
-                            .update({'is_rated': true})
-                            .eq('id', o['id']);
+                        await db.rpc(
+                          'washgo_submit_order_rating',
+                          params: {'p_order_id': o['id'], 'p_rating': stars},
+                        );
                         if (dCtx.mounted) Navigator.pop(dCtx);
                         if (mounted) {
                           setState(() {});
@@ -241,7 +227,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                   future: db
                       .from('orders')
                       .select(
-                        '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone)',
+                        '*, vehicles(plate_number, car_model), users!orders_customer_id_fkey(full_name, phone), car_washes(name)',
                       )
                       .eq('car_wash_id', widget.washId)
                       .order('created_at', ascending: false),
@@ -300,6 +286,14 @@ class _WashTrackTabState extends State<WashTrackTab> {
                             ? tr('st_done')
                             : st == 'rejected'
                             ? tr('st_rejected')
+                            : st == 'pending'
+                            ? (widget.lang == 'tr'
+                                  ? 'Onay Bekliyor'
+                                  : widget.lang == 'ar'
+                                  ? 'بانتظار الموافقة'
+                                  : widget.lang == 'fr'
+                                  ? 'En attente de confirmation'
+                                  : 'Awaiting confirmation')
                             : st;
                         return Card(
                           margin: const EdgeInsets.only(bottom: 12),
@@ -313,14 +307,29 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                       MainAxisAlignment.spaceBetween,
                                   children: [
                                     Expanded(
-                                      child: Text(
-                                        '${plate.isEmpty ? '—' : plate} • ${o['selected_service'] ?? ''}',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF0F2C59),
-                                        ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            '${plate.isEmpty ? '—' : plate} • ${o['selected_service'] ?? ''}',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontWeight: FontWeight.bold,
+                                              color: Color(0xFF0F2C59),
+                                            ),
+                                          ),
+                                          if (widget.washName.isNotEmpty)
+                                            Text(
+                                              '🏪 ${widget.washName}',
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                color: Colors.blueGrey,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
                                     Text(
@@ -332,6 +341,17 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                     ),
                                   ],
                                 ),
+                                if (o['rating'] is num)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: Text(
+                                      '${List.filled((o['rating'] as num).toInt(), '⭐').join()} ${(o['rating'] as num).toInt()}/5',
+                                      style: const TextStyle(
+                                        color: Colors.amber,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
                                 OrderStageTimeline(order: o, lang: widget.lang),
                                 if (o['photo_before_url'] != null ||
                                     o['photo_after_url'] != null)
@@ -393,7 +413,7 @@ class _WashTrackTabState extends State<WashTrackTab> {
                                 Row(
                                   children: [
                                     if (o['is_rated'] != true &&
-                                        (st == 'ready' || st == 'completed'))
+                                        st == 'completed')
                                       ElevatedButton.icon(
                                         icon: const Icon(Icons.star, size: 17),
                                         style: ElevatedButton.styleFrom(

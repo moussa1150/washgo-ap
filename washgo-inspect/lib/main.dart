@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'offline_sync_service.dart';
 import 'screens.dart';
+import 'public_order_tracking.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -99,7 +100,9 @@ class _WashGoAppState extends State<WashGoApp> {
           ),
         ),
       ),
-      home: RoleScreen(lang: activeLang, onLanguageChanged: _updateLanguage),
+      home: (Uri.base.queryParameters['track'] ?? '').isNotEmpty
+          ? PublicOrderTrackingView(orderId: Uri.base.queryParameters['track']!)
+          : RoleScreen(lang: activeLang, onLanguageChanged: _updateLanguage),
     );
   }
 }
